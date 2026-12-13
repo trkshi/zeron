@@ -1,15 +1,4 @@
--- What there is to update, wherever: on the top bar, beside the panel toggle,
--- a button that only shows when there's something, wearing the marks of what's
--- waiting (three at most) and the download glyph; pressed, the list, by device,
--- each with what it can do. Zeron itself is in it, this Mac's (`about`) and any
--- other device's (src/updates.rs), and so is every agent on every device.
---
---   Updates.Button {}    the button and its panel
---   Updates.width()      how much of the bar it takes (0 with nothing to say)
---
--- What each row offers is as the shipping app's agent list has it
--- (crates/ui/src/shell/harness_updates.rs): Update, View steps, Cancel, Retry
--- update, Check again.
+-- What there is to update, wherever: on the top bar, beside the panel toggle, a button that only shows when there's something, wearing the marks of what's waiting
 
 local ds = require("@ds")
 local sessions = require("@account/sessions")
@@ -22,38 +11,25 @@ local prefs = require("@app/screens/settings/prefs")
 
 local M = {}
 
--- The bar's tab height and its tile, as a session's tab (shell/session_tabs).
--- The gap between circles is cut out of the one behind, not painted: what's
--- under the button shows through it, whatever the button's state or the theme.
 local BUTTON_H, TILE, GAP_CUT = 28, 20, 2.5
--- How far along each circle stands: enough of the one behind shows to know it.
 local STEP = 15
 local MARK_SIDE = 11
 local MOST = 3
 local GLYPH = 16
--- The button's insets: its circles as far in as they are from its top, its
--- glyph clear of its end.
 local INSET_L, INSET_R, GAP = 4, 6, 5
 local WIDTH, MARK, ACTION_H = 340, 28, 26
--- The most the list stands, Update all's strip included; past that it scrolls.
 local MOST_LIST_H = 240
 local ROW_H = 52
 local HEAD_H = 44
 local EDGE_FADE = 20
--- The room over the first row with nothing else up there.
 local TOP_ROOM = 8
--- Update all's list: its lines, and how tall before it scrolls.
 local REVIEW_ROW_H, REVIEW_MARK = 40, 24
 local REVIEW_LIST_H = 6 * REVIEW_ROW_H
--- (A dialog's way out takes 130.)
 local DIALOG_GONE_MS = 150
 
 local agents = ui.shared("updates", { rows = {} })
 local about = ui.shared("about", { app_version = "", available = false })
 
--- A restart to update asked for, kept across it: this Mac's Zeron should come
--- back on another version, and if it doesn't, it says so rather than offering
--- the same update as though nothing had happened.
 local restarted_from = ui.persist("shell_update_restarted_from", nil :: string?)
 local asked_this_run = false
 ui.effect(function()
@@ -69,12 +45,8 @@ ui.effect(function()
 	end
 end)
 
--- Updates skipped, kept until there's a newer one: each row's id and what it
--- offered then. (A new release, or a new failure, shows again.)
 local skipped = ui.persist("shell_updates_skipped", {} :: { [string]: string })
 
--- What a row offers that can be skipped; nil: it can't be (it's under way, or
--- only needs a restart).
 local function skip_token(r: any): string?
 	if r.active or (r.phase ~= "available" and r.phase ~= "failed") then
 		return nil
@@ -111,15 +83,11 @@ local function skip(list: { any })
 	}
 end
 
--- This Mac's Zeron, as About & updates has it: nothing unless it can update
--- itself and a release is there for it.
 local function zeron_here(): any?
 	local a: any = about:get()
 	if not a then
 		return nil
 	end
-	-- Another device updated this Mac: the new version's on disk, and this
-	-- window only has to reopen on it.
 	if a.moved_on_to then
 		return {
 			id = "here:zeron",
@@ -167,7 +135,6 @@ local function zeron_here(): any?
 	return row
 end
 
--- Everything there is to say: this Mac's Zeron, others', then the agents.
 local rows = ui.computed(function(): { any }
 	local out: { any } = {}
 	local passed = skipped:get()
@@ -197,8 +164,6 @@ local function shown(): boolean
 	return #rows:get() > 0
 end
 
--- What the stack shows: each thing once (Zeron on three devices is one Zeron),
--- three at most.
 local marks = ui.computed(function(): { any }
 	local out: { any } = {}
 	local seen: { [string]: boolean } = {}
@@ -223,7 +188,6 @@ function M.width(): number
 	return if shown() then INSET_L + stack_w() + GAP + GLYPH + INSET_R else 0
 end
 
--- What the button's glyph says of them all.
 local function state(): string
 	local list = rows:get()
 	local all_done = #list > 0
@@ -238,13 +202,11 @@ local function state(): string
 	return if all_done then "done" else "download"
 end
 
--- A row's mark on its tile, whatever it's on.
 local function mark_of(r: any, size: number, bare: boolean?): Node
 	if r.kind == "zeron" then
 		if bare then
 			return ui.svg { src = "assets/icons/zeron-mark.svg", w = size, h = size, shrink = 0 }
 		end
-		-- (Its logo on the white tile the agents' marks wear.)
 		return ui.row {
 			w = size,
 			h = size,
@@ -273,9 +235,6 @@ local function name_of(r: any): string
 	return if r.kind == "zeron" then "Zeron" else r.name or ""
 end
 
--- Running chats on its device: updating its Zeron restarts its engine, which
--- stops them, and they carry on after. (One waiting on background work counts:
--- the restart ends that work too.)
 local function running_on(device: string, here: boolean): number
 	local n = 0
 	for _, c in sessions.now:get().chats or {} do
@@ -286,7 +245,6 @@ local function running_on(device: string, here: boolean): number
 	return n
 end
 
--- The line under its name.
 local function line_of(r: any): string
 	if not r.connected then
 		return locale.s("shell.updates.offline")
@@ -365,7 +323,6 @@ local function failed(what: string, err: any)
 	}
 end
 
--- What pressing its action does.
 local function act(r: any, close: () -> ())
 	local a = r.action
 	if a == "copy" then
@@ -402,8 +359,6 @@ local function act(r: any, close: () -> ())
 	end
 end
 
--- A row's action, quiet in a list of them: solid only where it's the one thing
--- to do (a restart to finish; a list of one).
 local function action_button(r: any, close: () -> ()): Node
 	local primary = r.action == "restart" or (#rows:peek() == 1 and (r.action == "update" or r.action == "retry"))
 	local enabled = r.connected or r.action == "steps" or r.action == "copy"
@@ -429,7 +384,6 @@ local function action_button(r: any, close: () -> ()): Node
 	}
 end
 
--- A row's skip: quiet words beside its action.
 local function skip_button(r: any): Node?
 	if skip_token(r) == nil then
 		return nil
@@ -485,7 +439,6 @@ local function row(r: any, close: () -> ()): Node
 	}
 end
 
--- By device: this Mac's first, as they come. One device needs no heading.
 local function by_device(list: { any }): { { name: string, rows: { any } } }
 	local out: { { name: string, rows: { any } } } = {}
 	local at: { [string]: number } = {}
@@ -502,7 +455,6 @@ local function by_device(list: { any }): { { name: string, rows: { any } } }
 	return out
 end
 
--- What the list says now: it's made again as this changes (a short list).
 local function signature(): string
 	local parts: { string } = {}
 	for _, r in rows:get() do
@@ -520,8 +472,6 @@ local function signature(): string
 	return table.concat(parts, "\n")
 end
 
--- What Update all would do, now: what it updates, what running chats that
--- stops, and what it can't reach and why.
 local function plan(list: { any }): any
 	local out: any = { agents = {}, zerons = {}, here = nil, chats = 0, skipped = {} }
 	for _, r in list do
@@ -544,8 +494,6 @@ local function plan(list: { any }): any
 	return out
 end
 
--- Everything it can do, in the order that strands nothing: agents, other
--- devices' Zeron, then this Mac's, which ends by asking to restart.
 local function update_all()
 	local p = plan(rows:peek())
 	local function close() end
@@ -565,8 +513,6 @@ local function can_update_all(): boolean
 	return #p.agents + #p.zerons + (if p.here then 1 else 0) > 1
 end
 
--- A line of Update all's list: its mark, its name, and on the far side what it
--- goes to, or why it's left out.
 local function review_row(r: any, side: string, out: boolean?): Node
 	return ui.row {
 		w_full = true,
@@ -614,7 +560,6 @@ local function going_to(r: any): string
 	return r.latest or ""
 end
 
--- What's in the list, built as it opens: what goes, by device, then what can't.
 local function review_list(): Node
 	local p = plan(rows:peek())
 	local going: { any } = {}
@@ -679,7 +624,6 @@ local function review_list(): Node
 	}
 end
 
--- Update all's second look: what it will do, before it does.
 local function review(open: any): Node
 	return ds.Dialog {
 		open = open,
@@ -710,7 +654,6 @@ local function review(open: any): Node
 		aside = {
 			label = ui.t("shell.updates.skip_all"),
 			on_click = function()
-				-- (Once it has left: the button it hangs from goes with the last.)
 				local list = rows:peek()
 				ui.after(DIALOG_GONE_MS, function()
 					skip(list)
@@ -733,27 +676,20 @@ local function panel(open: any, anchor: any, reviewing: any): Node
 		w = WIDTH,
 		build = function()
 			local offset = ui.use_state(0)
-			-- The room over the first row: Update all's, when it's there.
 			local function above(): number
 				return if can_update_all() then HEAD_H else TOP_ROOM
 			end
-			-- How tall its rows are: a fair guess as it opens, then measured.
 			local content_h = ui.use_state(above() + #rows:peek() * ROW_H)
 			return ui.column {
 				w_full = true,
 				relative = true,
-				-- (No title on show: what it's called, for what reads it aloud.)
 				label = locale.s("shell.updates.title"),
 				ui.scroll {
 					w_full = true,
 					offset = offset,
-					-- As tall as its rows, up to its most. (A scroll with no height
-					-- of its own stands at a fixed one, whatever it holds.)
 					h = function(): number
 						return math.min(content_h:get(), MOST_LIST_H)
 					end,
-					-- Each edge fades where there's more to scroll that way; the top
-					-- reaches the panel's edge, under Update all.
 					fade = function(): { number }
 						local o = offset:get()
 						local most = math.max(0, content_h:get() - MOST_LIST_H)
@@ -765,8 +701,6 @@ local function panel(open: any, anchor: any, reviewing: any): Node
 						pt = function(): any
 							return ui.raw(above(), "the room over the first row")
 						end,
-						-- (Nothing over the rows: the same room under them, so they sit
-						-- in the middle.)
 						pb = function(): any
 							return if can_update_all() then "$space.1" else ui.raw(TOP_ROOM, "as much as over them")
 						end,
@@ -798,9 +732,6 @@ local function panel(open: any, anchor: any, reviewing: any): Node
 						end, { w_full = true }),
 					},
 				},
-				-- Update all, over the list, which scrolls away under it. (Its strip
-				-- takes its own presses: a row faded out beneath it isn't there to
-				-- be pressed.)
 				ui.show(
 					can_update_all,
 					ui.row {
@@ -838,8 +769,6 @@ local function panel(open: any, anchor: any, reviewing: any): Node
 	})
 end
 
--- A circle behind another, as a crescent: the whole circle less the one in
--- front of it and the gap around that.
 local CRESCENT = (function(): string
 	local r, far = TILE / 2, TILE / 2 + GAP_CUT
 	local a = (STEP * STEP + r * r - far * far) / (2 * STEP)
@@ -848,8 +777,6 @@ local CRESCENT = (function(): string
 	return `code:<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {TILE} {TILE}"><path fill="#ffffff" d="M{x} {top}A{r} {r} 0 1 1 {x} {bottom}A{far} {far} 0 0 0 {x} {top}Z"/></svg>`
 end)()
 
--- A circle of the stack: the mark's own tile colour, the mark on it. Ink-only
--- marks take their tile's ink, as on the list's tiles.
 local function tile(at: number): Node
 	local behind = at > 1
 	return ui.show(function(): boolean
@@ -867,8 +794,6 @@ local function tile(at: number): Node
 		ui.row {
 			id = `updates-mark-{at}-glyph`,
 			absolute = true,
-			-- (In its circle's middle, behind or not: the one in front
-			-- may cover some of it.)
 			left = 0,
 			top = 0,
 			w = TILE,
@@ -895,14 +820,12 @@ M.Button = ui.component(function(): Node
 	local open = ui.use_state(false)
 	local reviewing = ui.use_state(false)
 	local hovered = ui.use_state(false)
-	-- (Nothing left to say: nothing left open.)
 	ui.effect(function()
 		if not shown() and open:peek() then
 			open:set(false)
 		end
 	end)
 	local stack: { any } = { relative = true, shrink = 0, h = TILE, w = stack_w }
-	-- (Those behind first: each paints under the one after it.)
 	for at = MOST, 1, -1 do
 		table.insert(stack, tile(at))
 	end
@@ -944,8 +867,6 @@ M.Button = ui.component(function(): Node
 				return ds.Icon { name = if which == "done" then "check" else "download", size = GLYPH }
 			end, { w = GLYPH, h = GLYPH, shrink = 0 }),
 	}
-	-- (The popover draws its anchor. The dialog stands apart from it: a press
-	-- in one reads as a press outside the other.)
 	return ui.div { shrink = 0, panel(open, trigger, reviewing), review(reviewing) }
 end)
 

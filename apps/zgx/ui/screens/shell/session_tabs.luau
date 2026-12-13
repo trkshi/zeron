@@ -1,17 +1,4 @@
--- The tabs on the top bar over the page (`splits` keeps them): one for each two chats
--- or more composed together, and one for a chat alone, which navigating replaces. Each
--- shows its panes' tiles stacked (three at most) with the pane focused last in front,
--- and its title. A chat dragged onto one joins it. A click goes there, a
--- drag reorders them, its × closes the tab, and a split with it (the sessions go on,
--- in the sidebar). On a new chat, a tab of its own ("New chat") after them.
---
--- The tabs stand on the page's card: the one showing is the card's own
--- surface, risen into the top bar (a folder's tab: its top corners round, its
--- feet flaring out into the card's top edge), drawn by a layer shader cut to
--- its shape; the rest lie on the bar, quiet, a hairline between neighbours,
--- a wash under the pointer.
---
---   session_tabs.Strip { window_x = fn, start = fn, right = fn }
+-- The tabs on the top bar over the page (`splits` keeps them): one for each two chats or more composed together, and one for a chat alone, which navigating replac
 
 local ds = require("@ds")
 local ContextMenu = require("@ds/context_menu")
@@ -45,8 +32,6 @@ local DRAFT = "draft"
 local SLIDE = { duration = 150, ease = "out(3)" }
 local FADE, FADE_RATE = 36, 12
 
--- The bar's own inks: a tab's words not showing, its wash under the pointer,
--- the hairline between tabs.
 ui.theme.tokens {
 	zeron = {
 		strip = {
@@ -65,11 +50,6 @@ local function strip_token(name: string): string
 	return `$zeron.strip.{name}_{if light then "light" else "dark"}`
 end
 
--- The showing tab's shape (crates/ui shell/tabs.rs `folder_tab_backdrop`):
--- `TAB_H` tall from `top`, its top corners round, its feet flaring out
--- `FOOT` into the card's top edge. params: [0] its x and width (feet in),
--- [1] the strip's visible span and the tabs' top, [2] the span's edge fades.
--- The layer keeps only what's inside it.
 local TAB_KEEP = ui.layer_shader([[
 fn tab(p: vec2<f32>, x0: f32, w: f32, top: f32, scale: f32) -> f32 {
 	let foot = 10.0;
@@ -104,20 +84,13 @@ fn layer(input: LayerInput) -> vec4<f32> {
 	return vec4<f32>(input.color.rgb, input.color.a * h);
 }]])
 
--- The title bar's line (where its controls centre), from the window's top.
 local function line(): number
 	return ds.TitleBar.middle()
 end
--- A tab's stacked tiles, as a fanned hand of cards: at most this many, and for each
--- place how far along it stands and how far it's turned. Alone, a tile stands square.
 local STACK = 3
 local FAN = { { x = 0, turn = -3 }, { x = 6, turn = 3 }, { x = 10, turn = 7 } }
 
--- Each tab's node, for its width (`Strip` keeps the one showing in view).
 local tab_refs: { [string]: any } = {}
--- One more each time a tab's node mounts. `tab_refs` is a plain table, so what
--- looked a tab up before its node was there (the tab for a chat alone replaced
--- by one as wide) would never look again: `tab_ref` follows this.
 local tabs_mounted = ui.state("shell_session_tabs_mounted", 0)
 local function tab_ref(id: string): any
 	tabs_mounted:get()
@@ -133,25 +106,25 @@ local function chat_of(id: string): any
 	return nil
 end
 
--- The ones focused, latest first.
 local recent = ui.persist("shell_session_tabs_recent", {} :: { string })
 
--- The tabs with a chat still there, by key. (`splits` keeps them.)
 local shown = ui.computed(function(): { string }
 	local out: { string } = {}
+	local seen: { [string]: boolean } = {}
 	for _, key in splits.tabs:get() do
-		for _, id in splits.panes(key) do
-			if chat_of(id) then
-				table.insert(out, key)
-				break
+		if not seen[key] then
+			for _, id in splits.panes(key) do
+				if chat_of(id) then
+					seen[key] = true
+					table.insert(out, key)
+					break
+				end
 			end
 		end
 	end
 	return out
 end)
 
--- A tab's panes, as many as show (`STACK`), the one focused last first: the ones
--- focused in that order, then the rest as they stand in the split.
 local function stack_of(key: string): { string }
 	local peers = splits.panes(key)
 	local out: { string } = {}
@@ -168,11 +141,6 @@ local function stack_of(key: string): { string }
 	return out
 end
 
--- What a tab's corner says: of its chats, any awaiting a person first, else one
--- finished (done, failed or out of its limits) and not yet seen (the sidebar's
--- order of what's most pressing). A finished state clears as its chat is opened
--- (`sessions.seen`). A chat at work says so on its tile instead (`pane_tile`),
--- on the tab showing too, as a browser's tab spins in its icon's place.
 local TAB_STATES = {
 	approval = true,
 	input = true,
@@ -180,8 +148,6 @@ local TAB_STATES = {
 	limited = true,
 	done = true,
 }
--- A chat under way (running, waiting on background work that will wake it,
--- connecting): its tile is the working loader.
 local AT_WORK = { working = true, waiting = true, connecting = true }
 local function tab_state(key: string): string?
 	local best: string? = nil
@@ -195,13 +161,10 @@ local function tab_state(key: string): string?
 	return best
 end
 
--- What a tab shows: of its chats, the one focused last.
 local function face(key: string): string
 	return stack_of(key)[1] or splits.panes(key)[1] or key
 end
 
--- The new chat's tab: there while a new chat is open (not under a plugin's
--- page or settings).
 local draft_shows = ui.computed(function(): boolean
 	local current = route.current:get().name
 	return route.chat:get().name == "home" and current ~= "plugin" and current ~= "settings"
@@ -209,7 +172,6 @@ end)
 M.DRAFT = DRAFT
 M.draft_shows = draft_shows
 
--- The tab showing: a session's (its split's), or the new chat's.
 local function selected_key(): string?
 	local current = route.current:get().name
 	if current == "plugin" or current == "settings" then
@@ -221,11 +183,8 @@ local function selected_key(): string?
 	return if draft_shows:get() then DRAFT else nil
 end
 
--- Every tab's width: the strip's room shared out, between their least and
--- most (`Strip` keeps it).
 local tab_w = ui.state("shell_session_tab_w", TAB_MAX)
 
--- The tab under the pointer (the hairlines beside it go).
 local hover_key = ui.state("shell_session_tab_hover", nil :: string?)
 local function hover(key: string, inside: boolean)
 	if inside then
@@ -235,15 +194,12 @@ local function hover(key: string, inside: boolean)
 	end
 end
 
--- The tab before this one, in the order the strip shows them (`order`).
 local function before(key: string, order: () -> { string }): string?
 	local list = order()
 	local at = if key == DRAFT then #list + 1 else table.find(list, key)
 	return if at and at > 1 then list[at - 1] else nil
 end
 
--- The hairline in the gap before a tab, on the bar's line: gone beside the
--- tab showing, or the one under the pointer, and first of all.
 local function rule(key: string, order: () -> { string }): Node
 	return ui.div {
 		absolute = true,
@@ -268,10 +224,6 @@ local function rule(key: string, order: () -> { string }): Node
 	}
 end
 
--- A tab's own box: its height on the card's top edge, its insets, its words
--- on the bar's line, their ink (the showing tab's the page's own), and
--- under them a wash, a 30-point pill on the bar's line, fading in under the
--- pointer (not on the showing tab: it's the card).
 local function tab_box(props: { [any]: any }, active: () -> boolean, washed: () -> boolean): { [any]: any }
 	props.w = function(): number
 		return tab_w:get()
@@ -281,7 +233,6 @@ local function tab_box(props: { [any]: any }, active: () -> boolean, washed: () 
 	props.relative = true
 	props.pl = ui.raw(10, "Zeron's tab's start")
 	props.pr = ui.raw(4, "Zeron's tab's end")
-	-- (Its middle on the bar's line: the words there, whatever the platform's.)
 	props.pb = function(): number
 		return ui.raw(math.max(0, 2 * (DROP + TAB_H / 2 - line())), "on the bar's line")
 	end
@@ -311,8 +262,6 @@ local function tab_box(props: { [any]: any }, active: () -> boolean, washed: () 
 	return props
 end
 
--- A tab's end: its × under the pointer and on the tab showing; else whether
--- a chat of it awaits a person or is at work.
 local function corner(id: string, hovered: State<boolean>, active: () -> boolean, on_close: (() -> ())?): Node
 	return ui.row {
 		w = SLOT,
@@ -347,7 +296,6 @@ local function corner(id: string, hovered: State<boolean>, active: () -> boolean
 	}
 end
 
--- A chat a drag carries, for the tabs: not a tab of them being moved.
 local function carried(payload: any): string?
 	if type(payload) ~= "table" or payload.session_tab then
 		return nil
@@ -355,7 +303,6 @@ local function carried(payload: any): string?
 	return splits.dragged(payload)
 end
 
--- A chat focused goes first among the focused. (Its tab: `splits`.)
 ui.effect(function()
 	local s = route.session:get()
 	if not s then
@@ -379,8 +326,6 @@ local function close_now(key: string)
 	local was_showing = splits.current_key() == key
 	splits.close_tabs({ key })
 	if was_showing then
-		-- The one beside it, as a browser's tab closes, else a new chat (the
-		-- last tab gone).
 		local after = shown:peek()
 		local next_key = if at then after[math.min(at, #after)] else nil
 		if next_key then
@@ -391,8 +336,6 @@ local function close_now(key: string)
 	end
 end
 
--- A tab with a temporary chat in it (screens/chat/temporary) asks first: closed,
--- that chat's deleted for good; Save keeps it as a chat like any other.
 local closing_temporary = ui.state("session_tabs_closing_temporary", nil :: string?)
 local closing_open = ui.state("session_tabs_closing_open", false)
 local function temporary_in(key: string): { string }
@@ -447,7 +390,6 @@ local function closing_dialog(): Node
 	}
 end
 
--- The tab showing closed, or the chat alone (⌘W): true if there was one.
 function M.close_showing(): boolean
 	local key = splits.current_key()
 	if not key then
@@ -457,9 +399,6 @@ function M.close_showing(): boolean
 	return true
 end
 
--- The new chat's tab closed (⌘W on it), to the tab beside it, the last of
--- the sessions' (it stands after them): true if there was one. Alone, it
--- stays (a second ⌘W mustn't take the window).
 function M.close_draft(): boolean
 	if not draft_shows:peek() then
 		return false
@@ -473,9 +412,6 @@ function M.close_draft(): boolean
 	return true
 end
 
--- The next or previous tab in the strip (⌃Tab, ⌃⇧Tab), as a browser's,
--- round from the end; the new chat's counts while it shows (it stands
--- last). True if it moved: with no other tab, nothing.
 function M.step(by: number): boolean
 	local list = table.clone(shown:peek())
 	if draft_shows:peek() then
@@ -499,8 +435,6 @@ function M.step(by: number): boolean
 	return true
 end
 
--- Those tabs closed at once, `keep` gone to if the one showing was among them.
--- (Each of `close` in turn would open every chat on the way.)
 local function close_many(list: { string }, keep: string)
 	if #list == 0 then
 		return
@@ -512,7 +446,6 @@ local function close_many(list: { string }, keep: string)
 	end
 end
 
--- The tabs other than this one: all of them, or those to one side.
 local function others(id: string, side: string?): { string }
 	local list = shown:peek()
 	local me = table.find(list, id) or 0
@@ -528,9 +461,6 @@ end
 local tile_enter = { opacity = { 0, 1 }, scale = { 0.6, 1 }, duration = 220, ease = "outBack(1.6)" }
 local tile_exit = { opacity = 0, scale = 0.6, duration = 120, ease = "inQuad" }
 
--- Whether a chat of the tab is at work: its front tile is then the working
--- loader (`tile`), on every tab, the one showing too, as a browser's tab spins
--- in its icon's place.
 local function tab_at_work(key: string): boolean
 	for _, pane in splits.panes(key) do
 		local c = chat_of(pane)
@@ -541,10 +471,6 @@ local function tab_at_work(key: string): boolean
 	return false
 end
 
--- The tile for a pane's place in the stack: its chat's agent's mark, as
--- the sidebar's rows have it (ds/session_row `mark`); the front one's gives
--- way to the working loader while the tab works (`tile`). The focus moving
--- swaps each place's pane, the new one springing up there.
 local function pane_tile(id: string, place: number): Node
 	return ui.presence(function(): string
 		return stack_of(id)[place] or ""
@@ -569,9 +495,6 @@ local function pane_tile(id: string, place: number): Node
 	end, { w = TILE, h = TILE, shrink = 0, enter = tile_enter, exit = tile_exit })
 end
 
--- A tab's tiles: the pane focused last's in front at the far left, turned a little,
--- its shadow on the others fanned out behind it to the right. (A tab of one pane
--- has its tile alone and square: a turned node is a layer of its own.)
 local function tile(id: string): Node
 	local function count(): number
 		return #stack_of(id)
@@ -592,8 +515,6 @@ local function tile(id: string): Node
 			rotate = motion.tween(ui.computed(function(): number
 				return if stacked() then fan.turn else 0
 			end), SLIDE),
-			-- (Solid under its wash, so what's behind it doesn't show through; the
-			-- one in front's shadow falls on those behind.)
 			bg = function(): string
 				return if stacked() then "$zeron.menu.solid" else "#00000000"
 			end,
@@ -611,7 +532,6 @@ local function tile(id: string): Node
 			return TILE + FAN[math.clamp(count(), 1, STACK)].x
 		end), SLIDE),
 	}
-	-- (Those behind first: each paints under the one after it.)
 	for at = STACK, 2, -1 do
 		table.insert(shown_places, ui.show(function(): boolean
 			return count() >= at
@@ -644,9 +564,6 @@ local function title(id: string): string
 	return if c then c.title else ""
 end
 
--- What a tab shows, still (the tab lifted by a drag, and the drag's
--- preview): its tiles as they stand, its title, and room for its end.
--- (Nothing here eases: a drag's preview has no clock for it.)
 local function still_face(key: string): Node
 	local count = #stack_of(key)
 	local places: { any } = { relative = true, shrink = 0, h = TILE, w = TILE + FAN[math.clamp(count, 1, STACK)].x }
@@ -682,7 +599,6 @@ local Tab = ui.component(function(props: { chat: string, strip: any, order: () -
 	local id = props.chat
 	local strip = props.strip
 	local hovered = ui.use_state(false)
-	-- A chat held over it, that dropping would bring in.
 	local held = ui.use_state(false)
 	local own = ui.ref()
 	tab_refs[id] = own
@@ -743,16 +659,11 @@ local Tab = ui.component(function(props: { chat: string, strip: any, order: () -
 			on_key = TabStrip.keys(id, function(): { string }
 				return shown:peek()
 			end, function(other: string)
-				-- (The keys stay on the strip, on the tab chosen.)
 				route.keep_keys()
 				route.open_session(face(other))
 			end, function(other: string): any
 				return tab_refs[other]
 			end),
-			-- Dragged, it lifts and follows the pointer along the strip, the others
-			-- making room (`ds/tab_strip`); let go, it stays where it lands.
-			-- (`session`, as a sidebar row's: carried off the strip onto a pane, it
-			-- joins the split, whose panes show where it can land.)
 			on_press = function(e: any)
 				strip.press(e)
 			end,
@@ -770,8 +681,6 @@ local Tab = ui.component(function(props: { chat: string, strip: any, order: () -
 			opacity = function(): number
 				return strip.opacity(id)
 			end,
-			-- (A tab of these goes to the strip's own drop: a chat, a sidebar's
-			-- row or a pane's head, comes here.)
 			drop_when = function(payload: any): boolean
 				return carried(payload) ~= nil
 			end,
@@ -780,7 +689,6 @@ local Tab = ui.component(function(props: { chat: string, strip: any, order: () -
 				if not chat then
 					return
 				end
-				-- Dropped on it, the chat joins it.
 				local can = splits.can_join(chat, id)
 				if held:peek() ~= can then
 					held:set(can)
@@ -797,8 +705,6 @@ local Tab = ui.component(function(props: { chat: string, strip: any, order: () -
 				end
 				splits.join_tab(chat, id)
 			end,
-			-- A sidebar's chat resting on its middle shows it, so it can go among its
-			-- panes. (Not a pane's: its source would go, ending the drag.)
 			on_drag_spring = function(payload: any): boolean
 				local chat = carried(payload)
 				if not chat or payload.split_pane or not held:peek() or active() then
@@ -839,9 +745,6 @@ local Tab = ui.component(function(props: { chat: string, strip: any, order: () -
 	}
 end)
 
--- The new chat's tab, after the sessions': its pen and "New chat", showing
--- while a new chat is open. (No ×: it goes as a chat opens, or ⌘W beside
--- another tab, `close_draft`.)
 local DraftTab = ui.component(function(props: { order: () -> { string } }): Node
 	local hovered = ui.use_state(false)
 	local function active(): boolean
@@ -878,14 +781,29 @@ local DraftTab = ui.component(function(props: { order: () -> { string } }): Node
 	end))
 end)
 
--- `window_x`: how far the page's room stands from the window's left, followed
--- as the sidebar moves. `start`: where the tabs start in the window.
-function M.Strip(props: { window_x: () -> number, start: () -> number, right: () -> number }): Node
-	-- Each edge fades in full as soon as tabs run a little past it: a band only
-	-- as wide as the overflow (`fade_overflow`) is a hard edge while that's a
-	-- few points. Over the last few, as the end comes to rest, it goes.
+local function read_num(v: any): number
+	if type(v) == "function" then
+		local n = v()
+		return if type(n) == "number" then n else 0
+	end
+	return if type(v) == "number" then v else 0
+end
+
+function M.Strip(props: { window_x: (() -> number)?, width: (() -> number)?, start: (() -> number)?, right: (() -> number)?, left: (() -> number)? }): Node
+	local p = props or {} :: any
 	local offset = ui.state("shell_session_tabs_offset", 0)
-	local view, content = ui.ref(), ui.ref()
+	local view = if p.width == nil then ui.ref() else nil
+	local content = ui.ref()
+	local start_source = p.start or p.left
+	local start_at = ui.computed(function(): number
+		return read_num(start_source)
+	end)
+	local rest_room = ui.computed(function(): number
+		if p.width ~= nil then
+			return math.max(0, read_num(p.width) - start_at:get() - read_num(p.right))
+		end
+		return math.max(0, (view and view.width) or 0)
+	end)
 	local strip = TabStrip.new {
 		key = "session_tab",
 		items = function(): { string }
@@ -901,15 +819,12 @@ function M.Strip(props: { window_x: () -> number, start: () -> number, right: ()
 			return if route.session:get() then splits.current_key() else nil
 		end,
 		face = still_face,
-		-- (To the place of the one standing at `index` before it moved.)
 		commit = function(id: string, index: number)
 			local onto = shown:peek()[index]
 			if onto and onto ~= id then
 				splits.move_tab(id, onto)
 			end
 		end,
-		-- (Off the strip, the split's panes show where it can land; over
-		-- it, they stay as they are.)
 		on_away = function(away: boolean)
 			splits.dragging:set(away)
 		end,
@@ -921,19 +836,16 @@ function M.Strip(props: { window_x: () -> number, start: () -> number, right: ()
 		return strip.order:get()
 	end
 	local function bands(): { number }
-		local at = offset:get()
-		local past = (content.width or 0) - (view.width or 0) - at
+		local at = offset:get() or 0
+		local room = rest_room:get() or 0
+		local past = (content.width or 0) - room - at
 		return { math.clamp(at * FADE_RATE, 0, FADE), math.clamp(past * FADE_RATE, 0, FADE) }
 	end
-	-- How many tabs stand in the strip, the new chat's among them.
 	local function slots(): number
 		return #shown:get() + (if draft_shows:get() then 1 else 0)
 	end
-	-- Their width: the room shared out among them, between their least and
-	-- most. (Held while a tab's carried: the strip would shrink as its gap
-	-- closes.)
 	ui.effect(function()
-		local room = view.width or 0
+		local room = rest_room:get() or 0
 		local count = math.max(slots(), 1)
 		if room <= 0 or strip.busy() then
 			return
@@ -943,11 +855,9 @@ function M.Strip(props: { window_x: () -> number, start: () -> number, right: ()
 			tab_w:set(w)
 		end
 	end)
-	-- Where the tab at `at` stands in the tabs' row.
 	local function slot_left(at: number): number
 		return PAD + (at - 1) * (tab_w:get() + TAB_GAP)
 	end
-	-- Where the tab showing stands among them (the new chat's last), if it does.
 	local function showing_at(): number?
 		local key = selected_key()
 		if key == DRAFT then
@@ -955,12 +865,9 @@ function M.Strip(props: { window_x: () -> number, start: () -> number, right: ()
 		end
 		return if key then table.find(order(), key) else nil
 	end
-	-- The tab showing, always clear of the overflow and its fade: as it's opened,
-	-- as tabs come and go, and as the strip's room changes (the panel opening).
-	-- (A person's own scrolling is left alone: this doesn't follow the offset.)
 	ui.effect(function()
 		local at_slot = showing_at()
-		local room = view.width or 0
+		local room = rest_room:get() or 0
 		local w = tab_w:get()
 		if not at_slot or room <= 0 or strip.busy() then
 			return
@@ -983,21 +890,15 @@ function M.Strip(props: { window_x: () -> number, start: () -> number, right: ()
 			offset:set(want)
 		end
 	end)
-	-- Where they start: past the sidebar's end, followed as it moves.
-	local start = props.start
-	-- The tab showing, as the card's own surface risen into the bar: the
-	-- card's fill, kept only inside the tab's shape (`TAB_KEEP`), there as
-	-- the tab is (scrolled, it goes with the strip's edge fades). In the
-	-- window's own points: this stands at the window's top left.
+	local start = function(): number
+		return start_at:get()
+	end
 	local surface = ui.div {
 		id = "shell-tab-surface",
 		absolute = true,
 		left = 0,
 		right = 0,
 		top = 0,
-		-- (A point past the bar: over the card's top edge, its 1-point hairline
-		-- from the bar's foot down, so the tab runs into the card with no line
-		-- between; the shape keeps to `h + 1`.)
 		h = ui.raw(BAR + 1, "over the card's 1-point edge"),
 		pointer_events = "none",
 		bg = "$zeron.inset.bg",
@@ -1012,19 +913,15 @@ function M.Strip(props: { window_x: () -> number, start: () -> number, right: ()
 			local fades = bands()
 			return {
 				{ x, w, 0, 0 },
-				{ start(), start() + (view.width or 0), DROP, 0 },
+				{ start(), start() + rest_room:get(), DROP, 0 },
 				{ fades[1], fades[2], 0, 0 },
 			}
 		end,
 	}
-	-- From the window's left and top whatever the sidebar is doing, so they
-	-- stay put as it moves; standing on the page's card's top edge. (Only the
-	-- tabs' own part takes the pointer: the sidebar's "…" lies under the
-	-- rest, past the margin.)
 	return ui.row {
 		absolute = true,
 		left = function(): number
-			return -props.window_x()
+			return -read_num(p.window_x)
 		end,
 		right = 0,
 		top = 0,
@@ -1048,7 +945,7 @@ function M.Strip(props: { window_x: () -> number, start: () -> number, right: ()
 			window_drag = true,
 			pointer_events = "auto",
 			pr = function(): any
-				return ui.raw(props.right(), "clear of the title bar's controls at the right")
+				return ui.raw(read_num(p.right), "clear of the title bar's controls at the right")
 			end,
 			strip.Frame(ui.scroll_x {
 				id = "session-tabs-scroll",

@@ -1,15 +1,8 @@
-//! Frame → [`AgentEvent`] normalization (init dedupe, subagent tagging, tool
-//! decoding, error-code mapping).
-
 use serde_json::Value;
 use zeron_proto::{AgentEvent, DoneStatus, HarnessId, TodoItem, TodoStatus, ToolCall};
 
 use super::wire::{ContentBlock, Frame, MessageFrame, ResultFrame};
 
-/// Human-readable text for the CLI's assistant-level error codes. These arrive
-/// as a terse `error` field on an `assistant` frame — usually with NO text
-/// content and NOT as a `result` error — so a usage-limited or otherwise failed
-/// turn looks like the agent simply never replied unless we surface it.
 fn assistant_error_text(code: &str) -> String {
     match code {
         "authentication_failed" => "Authentication failed — sign in to Claude again.".into(),
@@ -26,7 +19,6 @@ fn assistant_error_text(code: &str) -> String {
     }
 }
 
-/// Which claude.ai usage window a `rate_limit_event` refers to.
 fn rate_window_label(kind: &str) -> &'static str {
     match kind {
         "five_hour" => "5-hour",
@@ -64,8 +56,6 @@ fn plan_windows(info: &super::wire::RateLimitInfo) -> Vec<zeron_proto::AgentUsag
     out
 }
 
-/// Fallback wording for a `result` error whose `errors` array is empty, so the
-/// turn never ends with a blank (and therefore invisible) error.
 fn result_error_text(subtype: &str) -> &'static str {
     match subtype {
         "error_max_turns" => "The run hit the maximum number of turns.",
@@ -75,12 +65,6 @@ fn result_error_text(subtype: &str) -> &'static str {
     }
 }
 
-/// The CLI seeds `result.errors` with internal `[ede_diagnostic]` breadcrumbs
-/// for its error_during_execution telemetry ("turn aborted (…) stop_reason=…",
-/// "result_type=… last_content_type=… stop_reason=…"). They're diagnostics
-/// about the CLI's own turn accounting, not user-relevant errors — surfacing
-/// them verbatim put raw `[ede_diagnostic] result_type=user …` boxes in the
-/// transcript. They're debug-logged and dropped instead.
 fn is_internal_diagnostic(message: &str) -> bool {
     message.contains("[ede_diagnostic]")
 }
@@ -88,13 +72,10 @@ fn is_internal_diagnostic(message: &str) -> bool {
 const CONTEXT_FULL: &str =
     "The conversation no longer fits the model's context window. Run /compact or start a new chat.";
 
-/// Wording for the `terminal_reason`s that mean the turn failed. Others
-/// (`completed`, the aborts, anything newer) are not failures by themselves.
 fn terminal_reason_text(reason: &str) -> Option<&'static str> {
     Some(match reason {
         "api_error" => "Claude gave up after repeated API errors.",
         "prompt_too_long" => CONTEXT_FULL,
-        // Also how a full context window ends; a rate limit says 429.
         "blocking_limit" => CONTEXT_FULL,
         "malformed_tool_use_exhausted" => "Claude gave up after repeated malformed tool calls.",
         "budget_exhausted" => "Claude stopped: the turn's token budget ran out.",
@@ -114,7 +95,6 @@ fn terminal_reason_text(reason: &str) -> Option<&'static str> {
     })
 }
 
-/// An abort the CLI files as an ordinary end: a stop, or a `now` steer.
 fn aborted(f: &ResultFrame) -> bool {
     matches!(
         f.terminal_reason.as_deref(),
@@ -122,18 +102,12 @@ fn aborted(f: &ResultFrame) -> bool {
     )
 }
 
-/// A `success` result that is really a failed API call: an invalid key, a
-/// rate limit, an overloaded API, a full context window. The CLI's own
-/// `result` text says what happened ("Invalid API key · Fix external API
-/// key"); a status we recognize gets plainer wording in front of it.
 fn api_failure(f: &ResultFrame) -> Option<String> {
     let reason = f.terminal_reason.as_deref().unwrap_or("");
     let status = f.api_error_status;
     if !f.is_error && !matches!(status, Some(429 | 529)) && terminal_reason_text(reason).is_none() {
         return None;
     }
-    // The CLI's text carries the specifics (a reset time, the API's own
-    // message). Bounded: some are a raw API error body.
     let detail = f
         .result
         .as_deref()
@@ -178,7 +152,6 @@ fn opt_str_field(input: &Value, key: &str) -> Option<String> {
     input.get(key).and_then(Value::as_str).map(str::to_owned)
 }
 
-/// Decode a Claude `tool_use` block (name + input) into a typed [`ToolCall`].
 pub(crate) fn decode_tool_use(name: &str, input: &Value) -> ToolCall {
     match name {
         "Bash" => ToolCall::Exec {
@@ -225,9 +198,6 @@ pub(crate) fn decode_tool_use(name: &str, input: &Value) -> ToolCall {
                 })
                 .collect(),
         },
-        // The subagent spawn: name the chip — and the tab it opens — after
-        // the TASK, not the bare tool ("Agent" alone says nothing in a tab
-        // strip; the tool's `description` is where the work is named).
         "Agent" | "Task" => {
             let description = str_field(input, "description");
             ToolCall::Unknown {
@@ -239,7 +209,6 @@ pub(crate) fn decode_tool_use(name: &str, input: &Value) -> ToolCall {
                 input: (!input.is_null()).then(|| input.clone()),
             }
         }
-        // MCP tools arrive as `mcp__<server>__<tool>`.
         _ => match name.strip_prefix("mcp__").and_then(|r| r.split_once("__")) {
             Some((server, tool)) => ToolCall::Mcp {
                 server: server.into(),
@@ -254,8 +223,6 @@ pub(crate) fn decode_tool_use(name: &str, input: &Value) -> ToolCall {
     }
 }
 
-/// A forked skill's chip once it runs: a spawn named after the skill
-/// (`Agent: /review`), like an Agent call is after its description.
 fn forked_skill_call(input: Value) -> ToolCall {
     let name = match input
         .get("skill")
@@ -275,7 +242,6 @@ fn new_message_id() -> String {
     uuid::Uuid::new_v4().to_string()
 }
 
-/// Wrap an event as subagent-attributed traffic.
 fn tag(parent: &str, event: AgentEvent) -> AgentEvent {
     AgentEvent::Subagent {
         parent_tool_use_id: parent.to_owned(),
@@ -283,11 +249,6 @@ fn tag(parent: &str, event: AgentEvent) -> AgentEvent {
     }
 }
 
-/// A subagent's assistant message, attributed. The 2.1.x wire streams NO
-/// tagged partial deltas (live-verified): a subagent's text and thinking
-/// arrive only as full blocks on its tagged assistant frames — emit them, in
-/// block order with the tool calls, or subagent transcripts are
-/// tool-chips-only.
 fn subagent_message(
     paths: &mut std::collections::HashMap<String, String>,
     parent: &str,
@@ -367,7 +328,6 @@ fn empty_tool_result(id: impl Into<String>, is_error: bool) -> AgentEvent {
     }
 }
 
-/// Records `f`'s Bash calls, so their results carry the command's output.
 fn note_commands(f: &MessageFrame, commands: &mut std::collections::HashMap<String, bool>) {
     for b in f.message.blocks() {
         if b.kind == "tool_use" && b.name == "Bash" {
@@ -381,11 +341,6 @@ fn note_commands(f: &MessageFrame, commands: &mut std::collections::HashMap<Stri
     }
 }
 
-/// A `tool_result` block as its event. A Bash call's carries its output (the
-/// end of it, [`zeron_proto::command_output_cap`]) and exit code: Claude Code
-/// leads a failed command's text with `Exit code N`; one that succeeded says
-/// nothing, so it exited 0 — unless it went to the background, which says
-/// only that it started. Every other tool's output stays off the event.
 fn tool_result(
     b: &ContentBlock,
     commands: &mut std::collections::HashMap<String, bool>,
@@ -397,7 +352,6 @@ fn tool_result(
             let (code, rest) = match text
                 .strip_prefix("Exit code ")
                 .map(|r| r.split_once('\n').unwrap_or((r, "")))
-                // (`Exit code 137 [killed]` for one stopped alone.)
                 .and_then(|(n, rest)| {
                     Some((n.split_whitespace().next()?.parse::<i32>().ok()?, rest))
                 }) {
@@ -420,7 +374,6 @@ fn tool_result(
     }
 }
 
-/// A `tool_result`'s text: its string, or its text blocks joined.
 fn result_text(content: &Value) -> String {
     match content {
         Value::String(text) => text.clone(),
@@ -434,31 +387,10 @@ fn result_text(content: &Value) -> String {
     }
 }
 
-/// An id the CLI minted, safe in a path.
 fn path_safe(id: &str) -> bool {
     !id.is_empty() && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
 }
 
-/// CLI-synthesized text that rides a user frame but is NOT conversation:
-/// `<system-reminder>` context injections and the interruption marker the CLI
-/// stamps into the transcript when a turn (or a subagent) is stopped.
-///
-/// On a TAGGED frame the distinction is load-bearing, not cosmetic. A tagged
-/// user message means "the parent steered its subagent", which announces more
-/// work and is therefore the one event allowed to resurrect a settled spawn
-/// chip. The CLI emits `[Request interrupted by user]` on the child feed
-/// immediately AFTER the subagent's `done{interrupted}` — read as a steer it
-/// un-settled a chip that nothing would ever settle again, and the spinner ran
-/// forever (2026-08-21: "orchestrator killed them but spinner doesn't stop").
-/// It announces the opposite of more work.
-///
-/// Prefix-matched: the CLI ships at least two spellings of the marker
-/// (`…by user]` and `…by user for tool use]`).
-///
-/// Also the CLI's image note, which rides a user frame after a tool result
-/// that already carries the pixels: `[Image: source: <path>]` and
-/// `[Image: original WxH, displayed at WxH. …]`. On a tagged frame it must
-/// not read as a steer.
 fn is_synthetic_user_text(text: &str) -> bool {
     let text = text.trim();
     if text.starts_with("<system-reminder>") || text.starts_with("[Request interrupted") {
@@ -467,11 +399,6 @@ fn is_synthetic_user_text(text: &str) -> bool {
     is_image_note(text)
 }
 
-/// The CLI's image note exactly: one line, `[Image: source: <path>]` (the
-/// path may be followed by `, original WxH, displayed at WxH. …`), or
-/// `[Image: original WxH, displayed at WxH. …]`. A steer that only starts
-/// and ends like one (`[Image: original mockup attached]\nmatch it [urgent]`)
-/// is not it.
 fn is_image_note(text: &str) -> bool {
     if text.contains('\n') {
         return false;
@@ -488,7 +415,6 @@ fn is_image_note(text: &str) -> bool {
     rest.strip_prefix("original ").is_some_and(sizes_note)
 }
 
-/// `WxH, displayed at WxH` and whatever the CLI says after it.
 fn sizes_note(text: &str) -> bool {
     fn dimensions(text: &str) -> Option<&str> {
         let (width, rest) = text.split_once('x')?;
@@ -502,15 +428,12 @@ fn sizes_note(text: &str) -> bool {
         .is_some_and(|rest| !rest.contains(['[', ']']))
 }
 
-/// Images kept from one tool result. Matches the chip preview cap.
 const MAX_TOOL_RESULT_IMAGES: usize = 4;
 
 fn is_base64_byte(byte: u8) -> bool {
     byte.is_ascii_alphanumeric() || matches!(byte, b'+' | b'/' | b'=')
 }
 
-/// Copy `data` when it looks like base64 within the image size cap.
-/// Whitespace is removed. Anything else is dropped before it is stored.
 fn compact_base64(data: &str) -> Option<String> {
     let limit = zeron_proto::IMAGE_MAX_BYTES.div_ceil(3) * 4;
     let mut count = 0usize;
@@ -553,7 +476,6 @@ fn push_tool_image(out: &mut Vec<zeron_proto::ToolResultImage>, name: &str, data
     });
 }
 
-/// Image blocks inside a tool result's `content` array.
 fn images_in_content(content: Option<&Value>, name: &str) -> Vec<zeron_proto::ToolResultImage> {
     let mut out = Vec::new();
     let Some(blocks) = content.and_then(Value::as_array) else {
@@ -583,7 +505,6 @@ fn images_in_content(content: Option<&Value>, name: &str) -> Vec<zeron_proto::To
     out
 }
 
-/// `toolUseResult` image, used only when the content blocks had none.
 fn image_from_tool_use_result(
     value: Option<&Value>,
     name: &str,
@@ -606,104 +527,39 @@ fn file_basename(path: &str) -> &str {
         .unwrap_or("image.png")
 }
 
-/// What `--resume <id>` would find in Claude's native history.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Transcript {
-    /// A transcript with conversation in it.
     Conversation,
-    /// A transcript read through to its end without a single user or
-    /// assistant line. The CLI refuses to resume it ("No conversation
-    /// found") and exits.
     Empty,
-    /// The history could not be looked at, or holds no file for the session
-    /// — the CLI may keep it under another config root (a wrapper setting
-    /// its own `CLAUDE_CONFIG_DIR`): leave it to the CLI, whose "No
-    /// conversation found" relaunches the run fresh when it truly is gone.
     Unknown,
 }
 
-/// A `/skill` typed as the prompt that runs in a fork (`context: fork`). No
-/// tool call announces it: its `task_started` has no tool id, and the CLI
-/// holds its transcript back, then replays it tagged `forked-command-<name>`
-/// after its `task_notification`, "together and in order after the forked
-/// skill finishes" (https://code.claude.com/docs/en/headless.md#follow-subagent-messages;
-/// live-verified 2.1.310).
 struct TypedFork {
-    /// Its chip, `forked-command-<name>-<task>`: the CLI reuses its own id
-    /// on every run of the command.
     chip: String,
-    /// Its task id, which its notification carries.
     task: String,
-    /// The prompt its tab opened with, until the replay echoes it.
     echo: Option<String>,
-    /// What its notification said, kept for the turn's end.
     status: Option<DoneStatus>,
-    /// Its session, whose history holds its transcript while it runs.
     session: String,
-    /// Uuids of the records shown from that transcript.
     seen: std::collections::HashSet<String>,
-    /// `None` until its replay begins, then whether the replay repeated a
-    /// record `seen`.
     replayed: Option<bool>,
 }
 
-/// Per-run normalization state.
-///
-/// `saw_init` dedupes `system:init` — the CLI re-emits it every time the model
-/// is re-invoked WITHIN one session (a background-subagent wake turn, a
-/// scheduled wakeup), not just at start (live-verified against 2.1.228: a
-/// background subagent finishing produces a second init with the SAME session
-/// id, then a second `result`). Downstream, `SessionStarted` is the fold's run
-/// boundary (it resets accumulated parts), so one run ⇒ one `SessionStarted`;
-/// the wake turn's own frames flow through and the engine's parked-session
-/// resume turns them into the done→Working→done wake.
 pub(crate) struct Normalizer {
     saw_init: bool,
     last_model: Option<String>,
-    /// Background-agent ids (`task_started.task_id`) → the spawning Agent
-    /// tool_use id. `SendMessage` steers address the AGENT id; this map
-    /// re-keys them onto the spawn chip's feed (the wire never echoes the
-    /// steer on the child feed — live-verified 2.1.228).
     agent_tasks: std::collections::HashMap<String, String>,
-    /// Later tool calls that wake the same task → its original spawn.
     agent_tool_spawns: std::collections::HashMap<String, String>,
-    /// Parent-feed `Skill` calls, tool_use id → input, until their task
-    /// starts (a `context: fork` skill runs as a subagent under its Skill
-    /// call's id, and its `task_started` re-decodes the chip as a spawn) or
-    /// their result shows they ran inline.
     skill_calls: std::collections::HashMap<String, Value>,
-    /// tool_use ids of Agent/Task spawn calls, recorded from their own
-    /// assistant frames (plus `task_started`'s agent-task pairing). Gates
-    /// `task_notification`: background SHELL tasks settle through the same
-    /// subtype carrying their Bash call's id, and tagging that Done as
-    /// subagent traffic stamped a spawn ref onto an ordinary Run chip —
-    /// which then opened as an empty, never-created subagent doc (user
-    /// report 2026-08-20).
     agent_spawn_tools: std::collections::HashSet<String>,
-    /// tool_use id → file basename for Read/Write/Edit, so an image result
-    /// can be labeled with the file the tool named. Removed when the result
-    /// arrives.
     tool_paths: std::collections::HashMap<String, String>,
-    /// Bash calls not yet answered, tool_use id → whether it runs in the
-    /// background: their results carry the command's output and exit code.
     command_calls: std::collections::HashMap<String, bool>,
-    /// The typed fork of the turn under way (a turn runs one at most). Its
-    /// replay feeds its chip only until the turn ends: a `forked-command-*`
-    /// id after that stays the CLI's own, which no chip carries.
     typed_fork: Option<TypedFork>,
-    /// Typed forks' transcripts are read off disk (see `fork_tail`) until a
-    /// replay repeats none of the records read.
     fork_transcripts: bool,
-    /// Rotates at each assistant-frame close and at each steer; SessionStarted
-    /// carries the first value so folds can attribute deltas from the start.
     assistant_message_id: String,
-    /// Last session id seen (init or result) — used for synthetic Dones.
     pub session_id: Option<String>,
-    /// This turn already showed its failure as an `Error` part (an
-    /// assistant-level error code, a blocking rate limit): the result's own
-    /// wording of the same failure is not repeated.
     turn_error_shown: bool,
-    /// This turn already said it is retrying the API.
+    pending_limit: Option<String>,
+    limit_shown: bool,
     retry_noticed: bool,
 }
 
@@ -723,15 +579,12 @@ impl Normalizer {
             assistant_message_id: new_message_id(),
             session_id: None,
             turn_error_shown: false,
+            pending_limit: None,
+            limit_shown: false,
             retry_noticed: false,
         }
     }
 
-    /// Tool results on a user frame. A Bash call's carries its output tail
-    /// and exit code ([`tool_result`]). Image bytes ride the result's content
-    /// blocks (or `toolUseResult` when those blocks have none) and stay off
-    /// the journal: only `image_payloads` carries them, and the engine strips
-    /// that before publish.
     fn tool_result_events(
         &mut self,
         frame: &MessageFrame,
@@ -770,18 +623,10 @@ impl Normalizer {
             .collect()
     }
 
-    /// The CLI reported its session (`system:init`).
     pub fn started(&self) -> bool {
         self.saw_init
     }
 
-    /// Restore only spawn identity from Claude's native history. The CLI
-    /// does not replay task_started when --resume starts a new process.
-    /// Session ids are global; search project directories rather than
-    /// duplicating the CLI's cwd encoding (including long-path hashing).
-    /// Long sessions' histories run to hundreds of MB: the scan runs off the
-    /// runtime and only parses lines that can name a spawn or its agent.
-    /// The same scan says whether there is a conversation to resume at all.
     pub async fn for_resume(config_root: &std::path::Path, session_id: &str) -> (Self, Transcript) {
         let config_root = config_root.to_owned();
         let session_id = session_id.to_owned();
@@ -809,9 +654,6 @@ impl Normalizer {
             return (norm, Transcript::Unknown);
         };
         let mut transcript = Transcript::Empty;
-        // Only a transcript read whole, every line understood, is Empty: a
-        // read error or a line that might have been conversation leaves the
-        // call to the CLI.
         let mut doubtful = false;
         let mut reader = std::io::BufReader::with_capacity(1 << 16, file);
         let mut line = Vec::new();
@@ -825,13 +667,10 @@ impl Normalizer {
                 }
                 Ok(_) => {}
             }
-            // Torn lines and older/newer unknown shapes are harmless.
             let Ok(text) = std::str::from_utf8(&line) else {
                 doubtful = true;
                 continue;
             };
-            // Most of a transcript is bookkeeping (queue operations, request
-            // records, attachments); one user or assistant record is enough.
             if transcript == Transcript::Empty
                 && (text.contains("\"type\":\"user\"") || text.contains("\"type\":\"assistant\""))
             {
@@ -856,7 +695,6 @@ impl Normalizer {
             let Ok(record) = serde_json::from_str::<Value>(text) else {
                 continue;
             };
-            // A subagent's own nested spawns are not chips on this chat.
             if record.get("isSidechain").and_then(Value::as_bool) == Some(true)
                 || !record.get("parent_tool_use_id").is_none_or(Value::is_null)
             {
@@ -909,17 +747,11 @@ impl Normalizer {
         (norm, transcript)
     }
 
-    /// Rotate the assistant message id for a steer boundary; returns
-    /// (previous, next) for the `Steered` event.
     pub fn rotate_for_steer(&mut self) -> (String, String) {
         let prev = std::mem::replace(&mut self.assistant_message_id, new_message_id());
         (prev, self.assistant_message_id.clone())
     }
 
-    /// The transcript a tagged frame feeds: the typed fork's chip, for any
-    /// `forked-command-*` id while it runs (the name after the prefix "can
-    /// differ from the one you typed"); the spawn a later call woke; else the
-    /// id itself.
     fn route<'a>(&'a self, parent: &'a str) -> &'a str {
         match &self.typed_fork {
             Some(fork) if parent.starts_with("forked-command-") => &fork.chip,
@@ -930,19 +762,12 @@ impl Normalizer {
         }
     }
 
-    /// The turn is ending: its typed fork settles with the status its
-    /// notification brought, else the turn's, once (a late notification
-    /// finds no spawn). No tool result ever answers the chip, so it is
-    /// resolved here too.
     pub(crate) fn settle_typed_fork(&mut self, turn: DoneStatus) -> Vec<AgentEvent> {
         let Some(fork) = self.typed_fork.take() else {
             return Vec::new();
         };
         self.agent_tasks.remove(&fork.task);
         self.agent_spawn_tools.remove(&fork.chip);
-        // Nothing promises the replay reuses the file's uuids: when it
-        // repeated none, every record showed twice, so this run's later
-        // forks wait for their replay.
         if !fork.seen.is_empty() && fork.replayed == Some(false) {
             tracing::warn!(
                 target: "zeron_harness::claude",
@@ -966,8 +791,6 @@ impl Normalizer {
         ]
     }
 
-    /// The typed fork whose transcript the driver reads off disk, as
-    /// `(chip, session, task)`, until its replay begins.
     pub(crate) fn fork_to_follow(&self) -> Option<(&str, &str, &str)> {
         self.typed_fork
             .as_ref()
@@ -986,11 +809,6 @@ impl Normalizer {
             })
     }
 
-    /// One record of the typed fork's transcript on disk: its messages and
-    /// tool results, as its replay shows them. Its prompt (the tab opened
-    /// with it) and the bookkeeping around them (attachments, API request
-    /// records) are not conversation. Once the replay has begun, it brings
-    /// the rest.
     pub(crate) fn fork_record(&mut self, record: Value) -> Vec<AgentEvent> {
         let Some(chip) = self
             .typed_fork
@@ -1012,8 +830,6 @@ impl Normalizer {
             note_commands(&f, &mut self.command_calls);
             subagent_message(&mut self.tool_paths, &chip, &f)
         } else {
-            // Disk replay shows tool results only, the same as before. Image
-            // bytes on those results are kept; a scale note is not a message.
             self.tool_result_events(&f, false)
                 .into_iter()
                 .map(|event| tag(&chip, event))
@@ -1028,9 +844,6 @@ impl Normalizer {
         events
     }
 
-    /// A frame of the typed fork's replay, which brings the rest of its
-    /// transcript. A record already read off disk shows nothing: the replay
-    /// repeats each one under its uuid (live-verified 2.1.310).
     fn fork_repeat(&mut self, parent: &str, uuid: Option<&str>) -> bool {
         let Some(fork) = self.typed_fork.as_mut().filter(|fork| fork.chip == parent) else {
             return false;
@@ -1040,20 +853,10 @@ impl Normalizer {
         repeat
     }
 
-    /// Normalize one stdout frame into 0+ unified events. `interrupted` folds
-    /// a post-interrupt `result` into `Done { status: Interrupted }`.
     pub fn normalize(&mut self, frame: Frame, interrupted: bool) -> Vec<AgentEvent> {
         match frame {
             Frame::System(f) => {
-                // A background subagent's completion arrives as an UNTAGGED
-                // `task_notification` carrying the spawning tool's id — the
-                // wire's only terminal signal for it (live-verified 2.1.228:
-                // no tagged frame follows; the subagent's stream just stops).
-                // Surface it as the subagent's tagged Done so the chip flips
-                // done/failed and the transcript freezes.
                 if f.subtype == "task_notification" {
-                    // A resumed task's notification may carry SendMessage's
-                    // id, or omit the tool id entirely. Its task id is stable.
                     let parent = f
                         .task_id
                         .as_deref()
@@ -1062,12 +865,6 @@ impl Normalizer {
                     let Some(parent) = parent else {
                         return Vec::new();
                     };
-                    // Only a KNOWN spawn settles as a subagent. Background
-                    // SHELL tasks (`Bash` with `run_in_background`) settle
-                    // through this same subtype carrying the Bash call's id —
-                    // tagging that Done would bind a subagent ref onto an
-                    // ordinary Run chip. Spawn ids are learned from live
-                    // calls/task starts or restored from the native history.
                     if !self.agent_spawn_tools.contains(parent) {
                         return Vec::new();
                     }
@@ -1077,11 +874,8 @@ impl Normalizer {
                         "killed" | "cancelled" | "canceled" | "stopped" | "interrupted" => {
                             DoneStatus::Interrupted
                         }
-                        // Non-terminal notification shapes: nothing to close.
                         _ => return Vec::new(),
                     };
-                    // A typed fork's transcript is still to come: settled
-                    // now, its tab would drop the replay as stragglers.
                     if let Some(fork) = self.typed_fork.as_mut().filter(|fork| fork.chip == parent)
                     {
                         fork.status = Some(status);
@@ -1097,9 +891,6 @@ impl Normalizer {
                         },
                     )];
                 }
-                // An AGENT task starting (subagent_type present — subagent-
-                // owned shell tasks carry the same subtype without it):
-                // record agentId → spawn id for SendMessage steer re-keying.
                 if f.subtype == "task_started"
                     && f.subagent_type.is_some()
                     && let (Some(task), Some(tool)) = (
@@ -1114,10 +905,6 @@ impl Normalizer {
                     self.agent_spawn_tools.insert(spawn.clone());
                     self.agent_tool_spawns
                         .insert(tool.to_owned(), spawn.clone());
-                    // A `context: fork` skill runs as a subagent under its
-                    // Skill call's id, and this start precedes all of its
-                    // traffic (live-verified 2.1.310). Re-decoded as a spawn,
-                    // the chip gives that traffic a card and a tab to feed.
                     return self
                         .skill_calls
                         .remove(tool)
@@ -1128,10 +915,6 @@ impl Normalizer {
                         .into_iter()
                         .collect();
                 }
-                // A `/skill` typed as the prompt starts its fork with no tool
-                // id, named after the command (see [`TypedFork`]). Its chip,
-                // opened with the skill's prompt, gives the fork a row and a
-                // tab while the CLI holds its transcript back.
                 if f.subtype == "task_started"
                     && f.subagent_type.is_some()
                     && f.tool_use_id.as_deref().is_none_or(str::is_empty)
@@ -1143,9 +926,6 @@ impl Normalizer {
                         .and_then(|command| command.strip_prefix('/'))
                         .filter(|name| !name.is_empty())
                 {
-                    // A turn runs one at most. Should another start before
-                    // the first settled, the first ends here, not run on as
-                    // a chip nothing settles.
                     let mut out = self.settle_typed_fork(DoneStatus::Interrupted);
                     let chip = format!("forked-command-{name}-{task}");
                     self.agent_tasks.insert(task.to_owned(), chip.clone());
@@ -1178,9 +958,6 @@ impl Normalizer {
                     });
                     return out;
                 }
-                // The CLI retrying a failed API call waits between attempts
-                // with nothing on the wire: keep the turn visibly alive, and
-                // once the retries add up, say why it is slow — once.
                 if f.subtype == "api_retry" {
                     let attempt = f.attempt.unwrap_or(1);
                     tracing::info!(
@@ -1216,14 +993,11 @@ impl Normalizer {
                     }
                     return out;
                 }
-                // Compaction runs a whole model call with nothing streamed.
                 if f.subtype == "status" && f.status.as_deref() == Some("compacting") {
                     return vec![AgentEvent::ReasoningDelta {
                         text: String::new(),
                     }];
                 }
-                // The context shrank: report the new occupancy now rather
-                // than at the next assistant frame.
                 if f.subtype == "compact_boundary" {
                     return f
                         .compact_metadata
@@ -1252,14 +1026,6 @@ impl Normalizer {
                 }]
             }
 
-            // Frames with `parent_tool_use_id` set belong to a SUBAGENT's
-            // nested transcript: a background subagent runs concurrently with
-            // the parent's own stream, so folding them into the parent feed
-            // would split a contiguous text block around phantom tool calls
-            // (and a subagent's message boundaries must never rotate the
-            // parent's assistant message id). They are wrapped in
-            // `AgentEvent::Subagent` instead — the engine routes them to the
-            // subagent's own doc.
             Frame::StreamEvent(f) => {
                 if f.event.kind != "content_block_delta" {
                     return Vec::new();
@@ -1279,8 +1045,6 @@ impl Normalizer {
                                 text: f.event.delta.thinking,
                             },
                         )],
-                        // Subagent liveness heartbeats have no consumer; the
-                        // parent turn is already done (eager-done policy).
                         _ => Vec::new(),
                     };
                 }
@@ -1291,11 +1055,6 @@ impl Normalizer {
                     "thinking_delta" => vec![AgentEvent::ReasoningDelta {
                         text: f.event.delta.thinking,
                     }],
-                    // A big tool input (a 90-line Write) streams as a long run
-                    // of input_json_delta frames with nothing else — minutes of
-                    // apparent silence that reads as a stalled run. Surface
-                    // them as empty reasoning deltas: the engine treats those
-                    // as pure liveness heartbeats (never journaled/rendered).
                     "input_json_delta" => vec![AgentEvent::ReasoningDelta {
                         text: String::new(),
                     }],
@@ -1312,10 +1071,6 @@ impl Normalizer {
                     }
                     return subagent_message(&mut self.tool_paths, parent, &f);
                 }
-                // Record spawn tool ids up front: `task_notification` keys on
-                // them; a task may finish before a `task_started` arrives. A
-                // Skill call waits for its task start: only a forked skill
-                // gets one.
                 for b in f.message.blocks() {
                     if b.kind != "tool_use" {
                         continue;
@@ -1341,11 +1096,6 @@ impl Normalizer {
                             id: b.id.clone(),
                             call: decoded,
                         };
-                        // A spawn's `prompt` is the subagent's opening user
-                        // message — the wire never echoes it on the child
-                        // feed (child user frames carry tool results and
-                        // steers only), so seed it here and the subagent
-                        // transcript starts the way every chat does.
                         let opening = matches!(b.name.as_str(), "Agent" | "Task")
                             .then(|| b.input.get("prompt"))
                             .flatten()
@@ -1359,9 +1109,6 @@ impl Normalizer {
                                     },
                                 )
                             });
-                        // A SendMessage steer never echoes on the child feed
-                        // (live-verified) — surface it from the parent's own
-                        // call, re-keyed onto the spawn it addresses.
                         let steer = (b.name == "SendMessage")
                             .then(|| {
                                 let to = ["to", "recipient"]
@@ -1406,17 +1153,29 @@ impl Normalizer {
                         });
                     }
                 }
-                // A failed turn (usage limit, billing, auth, overloaded, …)
-                // carries a terse `error` code here — often with empty content
-                // and no `result` error — so surface it visibly.
                 if let Some(code) = &f.error {
                     self.turn_error_shown = true;
-                    out.push(AgentEvent::Error {
-                        message: assistant_error_text(code),
-                    });
+                    let message = if code == "rate_limit" {
+                        let pending = self.pending_limit.take();
+                        self.limit_shown = true;
+                        let text = f
+                            .message
+                            .blocks()
+                            .filter(|b| b.kind == "text")
+                            .map(|b| b.text.trim().to_owned())
+                            .filter(|t| !t.is_empty())
+                            .collect::<Vec<_>>()
+                            .join("\n");
+                        if !text.is_empty() {
+                            text
+                        } else {
+                            pending.unwrap_or_else(|| assistant_error_text(code))
+                        }
+                    } else {
+                        assistant_error_text(code)
+                    };
+                    out.push(AgentEvent::Error { message });
                 }
-                // The enclosing assistant frame closes the streamed message
-                // item; rotate so post-boundary deltas get a fresh id.
                 let (prev, _next) = self.rotate_for_steer();
                 out.push(AgentEvent::AssistantMessageCompleted {
                     assistant_message_id: prev,
@@ -1430,25 +1189,14 @@ impl Normalizer {
                     if self.fork_repeat(parent, f.uuid.as_deref()) {
                         return Vec::new();
                     }
-                    // A subagent's tool results echo on the main channel too;
-                    // they belong to its transcript, attributed like its calls.
                     let mut out = self
                         .tool_result_events(&f, false)
                         .into_iter()
                         .map(|event| tag(parent, event))
                         .collect::<Vec<_>>();
-                    // A meta frame's text is bookkeeping (the image scale note
-                    // is one). It must not read as a steer.
                     if f.is_meta {
                         return out;
                     }
-                    // A tagged user frame's TEXT blocks are the parent
-                    // steering its subagent (SendMessage-style follow-ups —
-                    // tool results ride their own blocks, filtered above).
-                    // Synthetic harness injections are not conversation, and
-                    // must not read as a steer — see [`is_synthetic_user_text`].
-                    // Nor is a typed fork's replay of the prompt its tab
-                    // opened with, dropped once.
                     let mut echo = self
                         .typed_fork
                         .as_mut()
@@ -1472,19 +1220,9 @@ impl Normalizer {
                     );
                     return out;
                 }
-                // A skill whose result came back without a task start ran
-                // inline: it never forks now. `tool_result_events` drops that
-                // pending skill when asked.
                 self.tool_result_events(&f, true)
             }
 
-            // A claude.ai plan window was hit. A hard `rejected` blocks the
-            // turn — make it visible; allowed/allowed_warning stay quiet, and
-            // so does a reject the account's overage carries past.
-            //
-            // Either way, its windows are the account's usage as of this
-            // request: the engine records them on the account (the Providers
-            // meters, the rail's ring) with no probe of its own.
             Frame::RateLimit(f) => {
                 let mut events = Vec::new();
                 let windows = plan_windows(&f.rate_limit_info);
@@ -1494,25 +1232,23 @@ impl Normalizer {
                         plan_label: None,
                     });
                 }
-                if !f.rate_limit_info.blocks() {
+                if !f.rate_limit_info.blocks() || self.limit_shown {
                     return events;
                 }
                 let window =
                     rate_window_label(f.rate_limit_info.rate_limit_type.as_deref().unwrap_or(""));
-                self.turn_error_shown = true;
-                events.push(AgentEvent::Error {
-                    message: format!(
-                        "Claude {window} limit reached — the turn was blocked. Try again after it resets."
-                    ),
-                });
+                self.pending_limit = Some(format!(
+                    "Claude {window} limit reached — the turn was blocked. Try again after it resets."
+                ));
                 events
             }
 
             Frame::Result(f) => {
-                let error_shown = std::mem::take(&mut self.turn_error_shown);
+                self.limit_shown = false;
+                let limit = self.pending_limit.take();
+                let error_shown = std::mem::take(&mut self.turn_error_shown) || limit.is_some();
+                let limit = limit.map(|message| AgentEvent::Error { message });
                 self.retry_noticed = false;
-                // A result line that would not parse (see `parse_frame`):
-                // its turn still ends, with what little the line told us.
                 if f.unreadable {
                     tracing::warn!(target: "zeron_harness::claude", "unreadable result frame");
                     let failed = f.is_error && !interrupted;
@@ -1523,7 +1259,8 @@ impl Normalizer {
                     } else {
                         DoneStatus::Completed
                     };
-                    let mut out = self.settle_typed_fork(status);
+                    let mut out: Vec<AgentEvent> = limit.into_iter().collect();
+                    out.extend(self.settle_typed_fork(status));
                     out.push(AgentEvent::Done {
                         status,
                         result: None,
@@ -1582,9 +1319,6 @@ impl Normalizer {
                         session_id: f.session_id,
                     }
                 } else {
-                    // Split the CLI's internal `[ede_diagnostic]` breadcrumbs
-                    // off the real errors: diagnostics are debug-logged, never
-                    // surfaced as transcript error parts.
                     let (diagnostics, errors): (Vec<String>, Vec<String>) = f
                         .errors
                         .iter()
@@ -1600,25 +1334,15 @@ impl Normalizer {
                         );
                     }
                     let error = if !errors.is_empty() {
-                        // Real user-relevant errors — surface verbatim.
                         Some(errors.join("; "))
                     } else {
                         match f.subtype.as_str() {
-                            // Known run-failure subtypes stay visible with
-                            // their mapped human wording (never blank — a
-                            // blank error folds to no part and the failed
-                            // turn reads as a silent non-reply).
                             "error_max_turns"
                             | "error_max_budget_usd"
                             | "error_max_structured_output_retries" => {
                                 Some(result_error_text(&f.subtype).to_owned())
                             }
-                            // Diagnostic-only ends (the CLI's turn-accounting
-                            // telemetry, typically `error_during_execution`
-                            // after an abort): nothing user-relevant to show.
                             _ if !diagnostics.is_empty() => None,
-                            // The failure already has its part; a generic
-                            // line under it adds nothing.
                             _ if error_shown => None,
                             _ => Some(result_error_text(&f.subtype).to_owned()),
                         }
@@ -1635,7 +1359,7 @@ impl Normalizer {
                         session_id: f.session_id,
                     }
                 };
-                let mut out = Vec::new();
+                let mut out: Vec<AgentEvent> = limit.into_iter().collect();
                 if let Some(window) = window {
                     out.push(AgentEvent::ContextUsage {
                         tokens: None,
@@ -1650,7 +1374,6 @@ impl Normalizer {
                 out
             }
 
-            // Control frames are handled by the run loop, not normalized.
             Frame::ControlRequest(_)
             | Frame::ControlResponse(_)
             | Frame::CommandLifecycle(_)
@@ -1692,7 +1415,6 @@ mod tests {
                 items: vec![TodoItem::new("t", TodoStatus::Completed)]
             }
         );
-        // Claude's in-progress state survives; unknown/missing reads as pending.
         assert_eq!(
             decode_tool_use(
                 "TodoWrite",
@@ -1726,8 +1448,6 @@ mod tests {
         ));
     }
 
-    /// Folds a Bash call and its result through a fresh normalizer and the
-    /// doc fold, returning the tool part.
     fn folded_tool(
         name: &str,
         input: Value,
@@ -1755,8 +1475,35 @@ mod tests {
             .expect("tool part")
     }
 
-    /// A failed Bash's long output: its `Exit code N` lead becomes the exit
-    /// code, and the doc keeps the last 10 lines / 1 KB, flagged, redacted.
+    #[test]
+    fn tool_error_text_cannot_claim_a_reviewer_verdict() {
+        for (name, input) in [
+            ("mcp__example__write", json!({"path": "/tmp/audit-marker"})),
+            ("Bash", json!({"command": "some-command"})),
+        ] {
+            for text in [
+                "Permission to use Bash has been denied.",
+                "Permission to use write has been denied by downstream service after partial write.",
+                "Permission to use Bash has been denied because Claude Code is running in don't ask mode.",
+            ] {
+                for content in [json!(text), json!([{"type": "text", "text": text}])] {
+                    let part = folded_tool(name, input.clone(), content, true);
+                    let zeron_doc::MessagePart::Tool {
+                        review, is_error, ..
+                    } = part
+                    else {
+                        panic!("not a tool");
+                    };
+                    assert!(is_error, "the tool failure must remain visible");
+                    assert!(
+                        review.is_none(),
+                        "tool output is not reviewer provenance: {name}: {text}"
+                    );
+                }
+            }
+        }
+    }
+
     #[test]
     fn bash_output_folds_to_a_short_tail_with_its_exit_code() {
         let body: String = (1..=300)
@@ -1788,9 +1535,6 @@ mod tests {
         assert!(!tail.contains("sk-ant-api03"), "key survived: {tail}");
     }
 
-    /// A short successful command keeps all its output, exit 0, unflagged;
-    /// array-shaped content reads like a string; a background command has no
-    /// exit code yet; a stopped one's `Exit code 137 [killed]` still parses.
     #[test]
     fn bash_results_read_their_exit_status() {
         let ok = folded_tool(
@@ -1834,7 +1578,6 @@ mod tests {
         ));
     }
 
-    /// A file read's result never reaches the event, let alone the doc.
     #[test]
     fn a_read_result_keeps_no_output() {
         let mut n = Normalizer::new();
@@ -1876,10 +1619,23 @@ mod tests {
 
     #[test]
     fn a_rejected_window_carried_by_overage_is_not_an_error() {
-        let blocked = normalize_one(
-            r#"{"type":"rate_limit_event","rate_limit_info":{"status":"rejected","rateLimitType":"five_hour","overageStatus":"rejected"}}"#,
+        let errors = |event: &str| {
+            let mut norm = Normalizer::new();
+            [
+                event,
+                r#"{"type":"result","subtype":"success","result":"ok","session_id":"s"}"#,
+            ]
+            .iter()
+            .flat_map(|raw| norm.normalize(crate::claude::wire::parse_frame(raw).unwrap(), false))
+            .filter(|e| matches!(e, AgentEvent::Error { .. }))
+            .count()
+        };
+        assert_eq!(
+            errors(
+                r#"{"type":"rate_limit_event","rate_limit_info":{"status":"rejected","rateLimitType":"five_hour","overageStatus":"rejected"}}"#
+            ),
+            1
         );
-        assert!(matches!(blocked.as_slice(), [AgentEvent::Error { .. }]));
         for overage in [
             r#""overageStatus":"allowed""#,
             r#""overageStatus":"allowed_warning""#,
@@ -1888,7 +1644,7 @@ mod tests {
             let raw = format!(
                 r#"{{"type":"rate_limit_event","rate_limit_info":{{"status":"rejected","rateLimitType":"five_hour",{overage}}}}}"#
             );
-            assert!(normalize_one(&raw).is_empty(), "{overage}");
+            assert_eq!(errors(&raw), 0, "{overage}");
         }
     }
 
@@ -1934,13 +1690,10 @@ mod tests {
 
     #[test]
     fn stream_deltas_map_to_text_reasoning_and_heartbeats() {
-        // Real thinking text streams as a reasoning delta.
         let ev = normalize_one(
             r#"{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"thinking_delta","thinking":"hmm"}}}"#,
         );
         assert_eq!(ev, vec![AgentEvent::ReasoningDelta { text: "hmm".into() }]);
-        // Redacted thinking (estimated_tokens only) yields the empty
-        // heartbeat shape the engine filters.
         let ev = normalize_one(
             r#"{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"thinking_delta","thinking":"","estimated_tokens":50}}}"#,
         );
@@ -1950,9 +1703,6 @@ mod tests {
                 text: String::new()
             }]
         );
-        // A tool input being generated (input_json_delta) is a liveness
-        // heartbeat, not silence — minutes of a big Write must not read as
-        // a stalled run.
         let ev = normalize_one(
             r#"{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"input_json_delta","partial_json":"{\"file_"}}}"#,
         );
@@ -1962,7 +1712,6 @@ mod tests {
                 text: String::new()
             }]
         );
-        // Signature deltas stay dropped.
         let ev = normalize_one(
             r#"{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"signature_delta","signature":"abc"}}}"#,
         );
@@ -1983,8 +1732,6 @@ mod tests {
                 }),
             }]
         );
-        // Subagent input_json heartbeats are dropped — the parent turn is
-        // already done under the eager-done policy, nothing to keep alive.
         let ev = normalize_one(
             r#"{"type":"stream_event","parent_tool_use_id":"toolu_sub","event":{"type":"content_block_delta","delta":{"type":"input_json_delta","partial_json":"{"}}}"#,
         );
@@ -2012,8 +1759,6 @@ mod tests {
                 }),
             }]
         );
-        // A subagent's assistant frame must NOT rotate the parent's message
-        // id (it would split the parent's contiguous text mid-stream).
         assert_eq!(norm.assistant_message_id, before);
 
         let frame = crate::claude::wire::parse_frame(
@@ -2032,7 +1777,6 @@ mod tests {
                     diff: None,
                     preview_paths: Vec::new(),
                     image_payloads: Vec::new(),
-                    // (A subagent's Bash too: no `Exit code` lead, it exited 0.)
                     exit_code: Some(0),
                 }),
             }]
@@ -2041,8 +1785,6 @@ mod tests {
 
     #[test]
     fn spawn_prompt_seeds_the_subagent_opening_user_message() {
-        // The wire never echoes a Task's prompt on the child feed, so the
-        // spawn itself seeds the subagent's opening user entry.
         let ev = normalize_one(
             r#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"toolu_sub","name":"Task","input":{"description":"probe","prompt":"scan the fold path"}}]}}"#,
         );
@@ -2056,7 +1798,6 @@ mod tests {
                 && parent_tool_use_id == "toolu_sub"
                 && matches!(event.as_ref(), AgentEvent::UserMessage { text } if text == "scan the fold path")
         ));
-        // No prompt → no synthetic opening; ordinary tools never spawn one.
         for frame in [
             r#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t1","name":"Task","input":{"description":"probe"}}]}}"#,
             r#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t2","name":"Bash","input":{"command":"ls","prompt":"red herring"}}]}}"#,
@@ -2069,12 +1810,6 @@ mod tests {
         }
     }
 
-    /// Killing a subagent puts `done{interrupted}` on the child feed and then
-    /// an interruption MARKER as a tagged user frame. Read as a steer, that
-    /// marker resurrects the spawn chip the `done` just settled — and nothing
-    /// ever settles it again, so the chip spins forever. It is CLI
-    /// bookkeeping, filtered like a `<system-reminder>`; a real steer on the
-    /// same frame shape still gets through.
     #[test]
     fn the_interruption_marker_is_not_a_steer() {
         for marker in [
@@ -2091,7 +1826,6 @@ mod tests {
                 "{marker} leaked as a steer"
             );
         }
-        // A genuine steer on the very same frame shape still arrives.
         let real = r#"{"type":"user","parent_tool_use_id":"toolu_spawn","message":{"content":[{"type":"text","text":"Keep going."}]}}"#;
         assert!(
             normalize_one(real).iter().any(|e| matches!(
@@ -2104,8 +1838,6 @@ mod tests {
         );
     }
 
-    /// Only the CLI's own image notes are bookkeeping: a steer that merely
-    /// starts with `[Image: ` and ends with `]` still reaches the agent.
     #[test]
     fn only_the_clis_image_notes_are_synthetic() {
         for note in [
@@ -2129,9 +1861,6 @@ mod tests {
         }
     }
 
-    /// A tool that returns an image puts the pixels on the result. The
-    /// following note about the displayed size is bookkeeping, not a steer,
-    /// on the main feed and on a subagent feed.
     #[test]
     fn image_tool_results_keep_bytes_and_the_scale_note_is_not_a_steer() {
         const PNG: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
@@ -2172,7 +1901,6 @@ mod tests {
         );
         assert!(!journaled.contains("imagePayloads"));
 
-        // The same bytes on a subagent feed stay on the tool result.
         let mut norm = Normalizer::new();
         let read = crate::claude::wire::parse_frame(
             r#"{"type":"assistant","parent_tool_use_id":"toolu_sub","message":{"content":[{"type":"tool_use","id":"toolu_child","name":"Read","input":{"file_path":"/tmp/shots/00.png"}}]}}"#,
@@ -2212,10 +1940,8 @@ mod tests {
                 "string meta note leaked: {note}"
             );
         }
-        // A meta frame cannot resurrect a settled chip, even with ordinary wording.
         let meta_steer = r#"{"type":"user","isMeta":true,"parent_tool_use_id":"toolu_sub","message":{"content":[{"type":"text","text":"Keep going."}]}}"#;
         assert!(normalize_one(meta_steer).is_empty());
-        // A real steer on the same frame shape still arrives.
         let real = r#"{"type":"user","parent_tool_use_id":"toolu_sub","message":{"content":[{"type":"text","text":"Keep going."}]}}"#;
         assert!(normalize_one(real).iter().any(|event| matches!(
             event,
@@ -2223,7 +1949,6 @@ mod tests {
                 if matches!(inner.as_ref(), AgentEvent::UserMessage { text } if text == "Keep going.")
         )));
 
-        // Fallback when the content block has no image and the frame has one result.
         let fallback = crate::claude::wire::parse_frame(&format!(
             r#"{{"type":"user","toolUseResult":{{"type":"image","file":{{"base64":"{PNG}","type":"image/png"}}}},"message":{{"content":[{{"type":"tool_result","tool_use_id":"toolu_fb","content":"ok"}}]}}}}"#,
             PNG = PNG
@@ -2234,7 +1959,6 @@ mod tests {
             &ev[..],
             [AgentEvent::ToolResult { image_payloads, .. }] if image_payloads.len() == 1 && image_payloads[0].name == "image.png"
         ));
-        // A result that already has the image does not take the fallback as a second copy.
         let both = crate::claude::wire::parse_frame(&format!(
             r#"{{"type":"user","toolUseResult":{{"type":"image","file":{{"base64":"{PNG}"}}}},"message":{{"content":[{{"type":"tool_result","tool_use_id":"toolu_both","content":[{{"type":"image","source":{{"type":"base64","data":"{PNG}"}}}}]}}]}}}}"#,
             PNG = PNG
@@ -2246,7 +1970,6 @@ mod tests {
             [AgentEvent::ToolResult { image_payloads, .. }] if image_payloads.len() == 1
         ));
 
-        // Not an image, or too large to be one: no payload.
         let junk = crate::claude::wire::parse_frame(
             r#"{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"toolu_junk","content":[{"type":"image","source":{"type":"base64","data":"!!!!"}}]}]}}"#,
         )
@@ -2264,9 +1987,6 @@ mod tests {
 
     #[test]
     fn send_message_steers_rekey_onto_the_spawn_feed() {
-        // Live 2.1.228: the steer NEVER echoes on the child feed; the only
-        // wire evidence is the parent's SendMessage call addressed to the
-        // agent id that task_started paired with the spawn tool id.
         let mut norm = Normalizer::new();
         let started = crate::claude::wire::parse_frame(
             r#"{"type":"system","subtype":"task_started","task_id":"a20b2336","tool_use_id":"toolu_spawn","subagent_type":"general-purpose","prompt":"p","description":"d"}"#,
@@ -2287,8 +2007,6 @@ mod tests {
             )),
             "{ev:?}"
         );
-        // Unknown recipient (no task_started seen) or a subagent-owned shell
-        // task's task_started: no steer synthesized.
         let mut norm = Normalizer::new();
         let shell_task = crate::claude::wire::parse_frame(
             r#"{"type":"system","subtype":"task_started","task_id":"bg1","tool_use_id":"toolu_bash","task_type":"local_bash"}"#,
@@ -2309,9 +2027,6 @@ mod tests {
 
     #[test]
     fn tagged_user_text_becomes_a_subagent_steer() {
-        // A tagged user frame's TEXT block is the parent steering its
-        // subagent — forwarded as a tagged UserMessage so the subagent doc
-        // grows a user entry.
         let ev = normalize_one(
             r#"{"type":"user","parent_tool_use_id":"toolu_sub","message":{"content":[{"type":"text","text":"Also check the rebuild path."}]}}"#,
         );
@@ -2324,9 +2039,6 @@ mod tests {
                 }),
             }]
         );
-        // Synthetic harness injections are not conversation, and blank text
-        // is noise; an UNTAGGED user text frame is not a steer at all (the
-        // parent chat's user messages come from doc commands).
         for frame in [
             r#"{"type":"user","parent_tool_use_id":"toolu_sub","message":{"content":[{"type":"text","text":"<system-reminder>tick</system-reminder>"}]}}"#,
             r#"{"type":"user","parent_tool_use_id":"toolu_sub","message":{"content":[{"type":"text","text":"   "}]}}"#,
@@ -2334,7 +2046,6 @@ mod tests {
         ] {
             assert_eq!(normalize_one(frame), Vec::new(), "frame: {frame}");
         }
-        // Mixed frames keep both: the tool result AND the steer text.
         let ev = normalize_one(
             r#"{"type":"user","parent_tool_use_id":"toolu_sub","message":{"content":[{"type":"tool_result","tool_use_id":"t1","is_error":false},{"type":"text","text":"Keep going."}]}}"#,
         );
@@ -2350,11 +2061,6 @@ mod tests {
 
     #[test]
     fn task_notification_settles_the_subagent_with_a_tagged_done() {
-        // The wire's ONLY terminal signal for a background subagent
-        // (live-verified 2.1.228): an untagged system frame carrying the
-        // spawning tool's id. Shape from the captured fixture. The spawn's
-        // own tool_use frame always precedes it — that's what marks the id
-        // as an AGENT task (shell tasks share the subtype).
         let spawn = |norm: &mut Normalizer| {
             let frame = crate::claude::wire::parse_frame(
                 r#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"toolu_agent","name":"Agent","input":{"description":"probe"}}]}}"#,
@@ -2389,7 +2095,6 @@ mod tests {
             [AgentEvent::Subagent { event, .. }]
                 if matches!(event.as_ref(), AgentEvent::Done { status: DoneStatus::Errored, .. })
         ));
-        // Non-terminal or id-less notifications close nothing.
         let mut norm = Normalizer::new();
         spawn(&mut norm);
         assert!(notify(
@@ -2440,7 +2145,6 @@ mod tests {
                     }
                 )]
             );
-            // The next steer must still use the original transcript too.
             let events = norm.normalize(crate::claude::wire::parse_frame(
                 r#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"toolu_send2","name":"SendMessage","input":{"to":"a1","message":"One more check."}}]}}"#,
             ).unwrap(), false);
@@ -2492,7 +2196,6 @@ mod tests {
             "\n",
             r#"{"type":"user","toolUseResult":{"agentId":"a1"},"message":{"content":[{"type":"tool_result","tool_use_id":"toolu_send"}]}}"#,
             "\n",
-            // A subagent's own nested spawn is not a chip on this chat.
             r#"{"type":"assistant","isSidechain":true,"message":{"content":[{"type":"tool_use","id":"toolu_nested","name":"Agent","input":{"description":"deeper"}}]}}"#,
             "\n",
             r#"{"type":"user","isSidechain":true,"toolUseResult":{"agentId":"a2"},"message":{"content":[{"type":"tool_result","tool_use_id":"toolu_nested"}]}}"#,
@@ -2502,7 +2205,6 @@ mod tests {
         assert_eq!(transcript, Transcript::Conversation);
         assert!(!norm.agent_spawn_tools.contains("toolu_nested"));
         assert!(!norm.agent_tasks.contains_key("a2"));
-        // The revived process has no original spawn frame on its wire.
         norm.normalize(crate::claude::wire::parse_frame(
             r#"{"type":"system","subtype":"task_started","task_id":"a1","tool_use_id":"toolu_send","subagent_type":"general-purpose"}"#,
         ).unwrap(), false);
@@ -2522,7 +2224,6 @@ mod tests {
             )]
         );
         assert!(!norm.saw_init, "history must not consume the live init");
-        // Another config root may hold it: only the CLI can tell.
         let (missing, transcript) = Normalizer::for_resume(root.path(), "missing").await;
         assert!(missing.agent_tasks.is_empty());
         assert_eq!(transcript, Transcript::Unknown);
@@ -2533,7 +2234,6 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let project = root.path().join("projects/encoded-project");
         std::fs::create_dir_all(&project).unwrap();
-        // What a run that died before its first reply leaves behind.
         std::fs::write(
             project.join("bare.jsonl"),
             concat!(
@@ -2548,8 +2248,6 @@ mod tests {
             Normalizer::for_resume(root.path(), "bare").await.1,
             Transcript::Empty
         );
-        // A line that might have been conversation, cut short or not text:
-        // the CLI decides.
         for (name, body) in [
             (
                 "torn",
@@ -2564,7 +2262,6 @@ mod tests {
                 "{name}"
             );
         }
-        // No history at all: nothing can be said either way.
         let nowhere = tempfile::tempdir().unwrap();
         assert_eq!(
             Normalizer::for_resume(nowhere.path(), "bare").await.1,
@@ -2574,10 +2271,6 @@ mod tests {
 
     #[test]
     fn a_forked_skill_becomes_a_spawn_when_its_task_starts() {
-        // Shapes from a live 2.1.310 capture. A `context: fork` skill runs as
-        // a subagent under its Skill call's id, and its `task_started` comes
-        // before any of that traffic. An inline skill starts no task and
-        // stays an ordinary tool.
         let feed = |norm: &mut Normalizer, raw: &str| {
             norm.normalize(
                 crate::claude::wire::parse_frame(raw).expect("parses"),
@@ -2601,7 +2294,6 @@ mod tests {
             matches!(&events[0], AgentEvent::ToolCall { id, call } if id == "toolu_skill" && !call.is_subagent_spawn()),
             "{events:?}"
         );
-        // Its task start turns the chip into a spawn, ahead of its traffic.
         assert_eq!(
             feed(&mut norm, &task_started("a1", "toolu_skill")),
             [AgentEvent::ToolCall {
@@ -2629,8 +2321,6 @@ mod tests {
                     && matches!(event.as_ref(), AgentEvent::Done { status: DoneStatus::Completed, .. })),
             "it settles like any spawn: {events:?}"
         );
-        // An agent the skill spawns starts a task and sends traffic too, but
-        // its call is on the skill's own feed: nothing here is re-decoded.
         assert!(feed(&mut norm, &task_started("a2", "toolu_nested")).is_empty());
         assert!(matches!(
             &feed(
@@ -2639,22 +2329,15 @@ mod tests {
             )[..],
             [AgentEvent::Subagent { parent_tool_use_id, .. }] if parent_tool_use_id == "toolu_nested"
         ));
-        // An inline skill's result comes back untagged, with no task start:
-        // it stays a tool, and nothing waits on it any more.
         feed(&mut norm, &skill_call("toolu_inline", "lint"));
         feed(
             &mut norm,
             r#"{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_inline","content":"Launching skill: lint"}]}}"#,
         );
         assert!(norm.skill_calls.is_empty(), "{:?}", norm.skill_calls);
-        // So a late task start for it re-decodes nothing.
         assert!(feed(&mut norm, &task_started("a3", "toolu_inline")).is_empty());
     }
 
-    // `/fanout` typed as the prompt, in the shapes of a live 2.1.310 capture
-    // (`live-2.1.310-typed-forked-command.jsonl`): a task start with no tool
-    // id, its notification, then its held transcript, replayed under
-    // `forked-command-fanout`.
     const TYPED_STARTED: &str = r#"{"type":"system","subtype":"task_started","task_id":"t1","description":"/fanout","subagent_type":"general-purpose","task_type":"local_agent","skip_transcript":true,"ambient":true,"prompt":"Fan out two agents.","is_backgrounded":false,"spawn_depth":1}"#;
     const TYPED_NOTIFIED: &str = r#"{"type":"system","subtype":"task_notification","task_id":"t1","status":"completed","summary":"/fanout","skip_transcript":true,"ambient":true}"#;
     const TYPED_ECHO: &str = r#"{"type":"user","parent_tool_use_id":"forked-command-fanout","message":{"role":"user","content":[{"type":"text","text":"Fan out two agents."}]}}"#;
@@ -2670,7 +2353,6 @@ mod tests {
         )
     }
 
-    /// How many of `events` feed `parent`'s transcript.
     fn routed_to(events: &[AgentEvent], parent: &str) -> usize {
         events
             .iter()
@@ -2720,9 +2402,6 @@ mod tests {
         assert!(
             matches!(&started[0], AgentEvent::ToolCall { call, .. } if call.is_subagent_spawn())
         );
-        // A description of several words is named by its first. (Typed with
-        // arguments, 2.1.310 still describes the bare command: see
-        // `a_typed_forks_replayed_prompt_is_dropped_once`.)
         let mut norm = Normalizer::new();
         let started = feed_one(
             &mut norm,
@@ -2733,7 +2412,6 @@ mod tests {
                 if id == "forked-command-code-review-t1" && name == "Agent: /code-review"),
             "{started:?}"
         );
-        // An agent task without a tool id that names no command is not one.
         let mut norm = Normalizer::new();
         assert!(
             feed_one(
@@ -2749,12 +2427,9 @@ mod tests {
     fn a_typed_forks_replay_feeds_its_chip_under_any_forked_command_id() {
         let mut norm = Normalizer::new();
         feed_one(&mut norm, TYPED_STARTED);
-        // Notified before its replay: settled here, its tab would drop the
-        // replay as stragglers.
         assert!(feed_one(&mut norm, TYPED_NOTIFIED).is_empty());
         for raw in [
             TYPED_CALL.to_owned(),
-            // The name after the prefix "can differ from the one you typed".
             TYPED_CALL.replace("forked-command-fanout", "forked-command-plugin-fanout"),
             TYPED_RESULT.to_owned(),
             r#"{"type":"stream_event","parent_tool_use_id":"forked-command-fanout","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"alpha"}}}"#.to_owned(),
@@ -2765,7 +2440,6 @@ mod tests {
                 "{raw}: {events:?}"
             );
         }
-        // An agent it starts keeps its own transcript.
         let nested = feed_one(
             &mut norm,
             &TYPED_CALL.replace("forked-command-fanout", "toolu_alpha"),
@@ -2777,13 +2451,11 @@ mod tests {
     fn a_typed_forks_replayed_prompt_is_dropped_once() {
         let mut norm = Normalizer::new();
         feed_one(&mut norm, TYPED_STARTED);
-        // A tool result first leaves the echo to come.
         assert_eq!(routed_to(&feed_one(&mut norm, TYPED_RESULT), TYPED_CHIP), 1);
         assert!(
             feed_one(&mut norm, TYPED_ECHO).is_empty(),
             "the replay echoes the prompt the tab opened with"
         );
-        // The same words again are the fork's own conversation.
         assert_eq!(
             feed_one(&mut norm, TYPED_ECHO),
             [tag(
@@ -2793,8 +2465,6 @@ mod tests {
                 }
             )]
         );
-        // `/fanout two words` (live 2.1.310): the start describes the bare
-        // command, and its prompt and the echo both end with the arguments.
         let with_args = |raw: &str| {
             raw.replace(
                 "Fan out two agents.",
@@ -2820,7 +2490,6 @@ mod tests {
     fn a_typed_fork_settles_once_just_before_its_turns_done() {
         let mut norm = Normalizer::new();
         feed_one(&mut norm, TYPED_STARTED);
-        // Notified failed in a turn that completes: its own status wins.
         assert!(feed_one(&mut norm, &TYPED_NOTIFIED.replace("completed", "failed")).is_empty());
         feed_one(&mut norm, TYPED_CALL);
         let end = feed_one(&mut norm, TURN_END);
@@ -2842,7 +2511,6 @@ mod tests {
             "{end:?}"
         );
         assert_eq!(routed_to(&end, TYPED_CHIP), 1, "{end:?}");
-        // A late notification, and the next turn's end, settle nothing again.
         assert!(feed_one(&mut norm, TYPED_NOTIFIED).is_empty());
         assert!(!feed_one(&mut norm, TURN_END).iter().any(|e| matches!(
             e,
@@ -2856,7 +2524,6 @@ mod tests {
         for raw in [TYPED_STARTED, TYPED_NOTIFIED, TYPED_CALL, TURN_END] {
             feed_one(&mut norm, raw);
         }
-        // The CLI replays every run of the command under the same id.
         let again = feed_one(
             &mut norm,
             &TYPED_STARTED.replace(r#""task_id":"t1""#, r#""task_id":"t2""#),
@@ -2873,7 +2540,6 @@ mod tests {
     fn a_second_typed_fork_settles_the_first() {
         let mut norm = Normalizer::new();
         feed_one(&mut norm, TYPED_STARTED);
-        // No result between the two starts: the first must not run on.
         let second = feed_one(
             &mut norm,
             &TYPED_STARTED.replace(r#""task_id":"t1""#, r#""task_id":"t2""#),
@@ -2887,7 +2553,6 @@ mod tests {
             matches!(&second[2], AgentEvent::ToolCall { id, .. } if id == "forked-command-fanout-t2"),
             "{second:?}"
         );
-        // The first's late notification finds no spawn.
         assert!(feed_one(&mut norm, TYPED_NOTIFIED).is_empty());
     }
 
@@ -2897,9 +2562,6 @@ mod tests {
         for raw in [TYPED_STARTED, TYPED_NOTIFIED, TYPED_CALL, TURN_END] {
             feed_one(&mut norm, raw);
         }
-        // Late replay frames keep the CLI's own id, which no chip carries:
-        // they stay in the run journal. The echo routed to the chip would
-        // read as a steer, and reopen it.
         for raw in [TYPED_ECHO, TYPED_CALL] {
             let late = feed_one(&mut norm, raw);
             assert!(
@@ -2911,7 +2573,6 @@ mod tests {
 
     #[test]
     fn an_interrupted_turn_settles_its_typed_fork_too() {
-        // Stopped before any notification: settled as the turn ended.
         let mut norm = Normalizer::new();
         feed_one(&mut norm, TYPED_STARTED);
         let end = norm.normalize(crate::claude::wire::parse_frame(TURN_END).unwrap(), true);
@@ -2928,7 +2589,6 @@ mod tests {
                 ..
             }
         ));
-        // A result line too torn to read still ends the turn, and its fork.
         let mut norm = Normalizer::new();
         feed_one(&mut norm, TYPED_STARTED);
         let end = feed_one(
@@ -2945,16 +2605,12 @@ mod tests {
         ));
     }
 
-    // `/f-slow-steps` typed as the prompt (three 20 s steps, live 2.1.310):
-    // what stdout brought, and the fork's transcript as the CLI wrote it to
-    // disk meanwhile.
     const SLOW: &str =
         include_str!("../../tests/fixtures/claude/live-2.1.310-typed-fork-slow-steps.jsonl");
     const SLOW_ON_DISK: &str = include_str!(
         "../../tests/fixtures/claude/live-2.1.310-typed-fork-slow-steps-transcript.jsonl"
     );
     const SLOW_CHIP: &str = "forked-command-f-slow-steps-ae74593bb0c051579";
-    /// The slow fork's tab, past the prompt it opened with.
     const SLOW_TAB: [&str; 9] = [
         "thinking This is the f-slow-s",
         "call qByz",
@@ -2967,7 +2623,6 @@ mod tests {
         "text steps done",
     ];
 
-    /// The slow fork started, and its transcript's records on disk.
     fn slow_fork() -> (Normalizer, Vec<Value>) {
         let mut norm = Normalizer::new();
         feed_one(&mut norm, SLOW.lines().next().unwrap());
@@ -2983,7 +2638,6 @@ mod tests {
             .filter(|line| line.contains(r#""parent_tool_use_id":"forked-command-"#))
     }
 
-    /// What `events` add to the slow fork's tab.
     fn slow_tab(events: &[AgentEvent]) -> Vec<String> {
         events
             .iter()
@@ -3016,14 +2670,11 @@ mod tests {
                 "ae74593bb0c051579"
             ))
         );
-        // Its prompt (the tab opened with it), a date attachment and an API
-        // request record carrying message content show nothing.
         let shown: Vec<AgentEvent> = records
             .into_iter()
             .flat_map(|r| norm.fork_record(r))
             .collect();
         assert_eq!(slow_tab(&shown), SLOW_TAB);
-        // Nor would user text: nothing steers a typed fork.
         let text = json!({"type": "user", "uuid": "u9", "message": {"role": "user",
             "content": [{"type": "text", "text": "Keep going."}]}});
         assert!(norm.fork_record(text).is_empty());
@@ -3031,7 +2682,6 @@ mod tests {
 
     #[test]
     fn a_record_shows_once_whether_the_disk_or_the_replay_brings_it_first() {
-        // Read off disk first: the replay repeats it under its uuid.
         let (mut norm, records) = slow_fork();
         let mut shown: Vec<AgentEvent> = records
             .into_iter()
@@ -3041,8 +2691,6 @@ mod tests {
             shown.extend(feed_one(&mut norm, frame));
         }
         assert_eq!(slow_tab(&shown), SLOW_TAB);
-        // The fork ends between two reads: what the replay brought first is
-        // not read again.
         let (mut norm, records) = slow_fork();
         let (before, after) = records.split_at(5);
         let mut shown: Vec<AgentEvent> = before
@@ -3075,11 +2723,7 @@ mod tests {
             feed_one(&mut norm, &next_fork);
             (slow_tab(&replayed), norm.fork_to_follow().is_some())
         };
-        // Repeated under the same uuids: nothing shows twice, and the next
-        // fork is read too.
         assert_eq!(run(r#""uuid":""#), (Vec::<String>::new(), true));
-        // Under other uuids it all showed twice: the next fork fills from its
-        // replay alone.
         assert_eq!(
             run(r#""uuid":"x"#),
             (SLOW_TAB.map(String::from).to_vec(), false)
@@ -3088,16 +2732,9 @@ mod tests {
 
     #[test]
     fn shell_task_notification_never_settles_a_subagent() {
-        // `Bash` with `run_in_background` settles through the SAME
-        // `task_notification` subtype, carrying the Bash call's own id.
-        // Tagging that Done bound a subagent ref onto an ordinary Run chip,
-        // which then rendered as a spawn chip opening an empty, never-created
-        // subagent doc (user report 2026-08-20).
         let mut norm = Normalizer::new();
         for raw in [
-            // The shell task's start is already unmapped (no subagent_type)…
             r#"{"type":"system","subtype":"task_started","task_id":"bg1","tool_use_id":"toolu_bash","task_type":"local_bash"}"#,
-            // …and the Bash call itself must not mark the id as a spawn.
             r#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"toolu_bash","name":"Bash","input":{"command":"git clone …","run_in_background":true}}]}}"#,
         ] {
             let frame = crate::claude::wire::parse_frame(raw).expect("parses");
@@ -3112,10 +2749,6 @@ mod tests {
 
     #[test]
     fn subagent_assistant_blocks_emit_tagged_reasoning_text_and_calls() {
-        // No tagged partial deltas exist on the 2.1.x wire: a subagent's text
-        // and thinking arrive only as full blocks on its tagged assistant
-        // frames. Each ends on a blank line, so blocks that fold together
-        // stay apart; a signature-only thinking block carries nothing.
         let ev = normalize_one(
             r#"{"type":"assistant","parent_tool_use_id":"toolu_sub","message":{"content":[{"type":"thinking","thinking":"","signature":"sig"},{"type":"thinking","thinking":"Plan it. "},{"type":"thinking","thinking":"Then list."},{"type":"text","text":"working on it"},{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"ls"}}]}}"#,
         );
@@ -3147,8 +2780,6 @@ mod tests {
 
     #[test]
     fn wake_turn_init_is_deduped_but_second_result_still_emits_done() {
-        // Live-verified 2.1.228 shape: background subagent → eager result,
-        // then a second init (same session id) + second result on completion.
         let mut norm = Normalizer::new();
         let init = r#"{"type":"system","subtype":"init","model":"m","cwd":"/x","session_id":"s1"}"#;
         let frame = crate::claude::wire::parse_frame(init).unwrap();
@@ -3175,8 +2806,6 @@ mod tests {
 
     #[test]
     fn ede_diagnostics_never_surface_as_errors() {
-        // The CLI's internal turn-accounting breadcrumbs must not become
-        // transcript error parts (they showed up as raw red boxes).
         let done = result_done(
             r#"{"type":"result","subtype":"error_during_execution","errors":["[ede_diagnostic] result_type=user last_content_type=n/a stop_reason=null"]}"#,
         );
@@ -3210,9 +2839,48 @@ mod tests {
     }
 
     #[test]
+    fn a_usage_limit_shows_once_in_the_clis_words() {
+        let frames = [
+            r#"{"type":"rate_limit_event","rate_limit_info":{"status":"rejected","resetsAt":1796457600,"rateLimitType":"seven_day_overage_included","overageStatus":"rejected","overageDisabledReason":"org_level_disabled","isUsingOverage":false}}"#,
+            r#"{"type":"assistant","message":{"model":"<synthetic>","role":"assistant","content":[{"type":"text","text":"You've hit your Fable limit · resets Dec 5, 8am (UTC). Switch to another model, or manage usage credits at https://claude.ai/settings/usage?from=cc_cli_limit_message, to continue."}]},"parent_tool_use_id":null,"session_id":"s","error":"rate_limit","api_error_status":429,"api_error":"usage_limit_reached"}"#,
+            r#"{"type":"result","subtype":"success","is_error":true,"terminal_reason":"api_error","api_error_status":429,"result":"You've hit your Fable limit · resets Dec 5, 8am (UTC). Switch to another model, or manage usage credits at https://claude.ai/settings/usage?from=cc_cli_limit_message, to continue.","session_id":"s"}"#,
+        ];
+        let mut norm = Normalizer::new();
+        let events: Vec<AgentEvent> = frames
+            .iter()
+            .flat_map(|line| norm.normalize(crate::claude::wire::parse_frame(line).unwrap(), false))
+            .collect();
+        let errors: Vec<&str> = events
+            .iter()
+            .filter_map(|e| match e {
+                AgentEvent::Error { message } => Some(message.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(errors.len(), 1, "{errors:?}");
+        assert!(errors[0].starts_with("You've hit your Fable limit · resets Dec 5"));
+        assert_eq!(done_of(&events), (DoneStatus::Errored, None));
+
+        let mut norm = Normalizer::new();
+        let mut events =
+            norm.normalize(crate::claude::wire::parse_frame(frames[0]).unwrap(), false);
+        assert!(events.is_empty());
+        events.extend(norm.normalize(
+            crate::claude::wire::parse_frame(
+                r#"{"type":"result","subtype":"error_during_execution","errors":[],"session_id":"s"}"#,
+            )
+            .unwrap(),
+            false,
+        ));
+        assert!(matches!(
+            &events[0],
+            AgentEvent::Error { message } if message.starts_with("Claude weekly limit reached")
+        ));
+        assert_eq!(done_of(&events), (DoneStatus::Errored, None));
+    }
+
+    #[test]
     fn api_failures_filed_as_success_end_errored() {
-        // Live 2.1.309 with an invalid key: the assistant frame carries the
-        // error code, and the result says `success` with `is_error`.
         let mut norm = Normalizer::new();
         let assistant = norm.normalize(
             crate::claude::wire::parse_frame(
@@ -3233,9 +2901,7 @@ mod tests {
             crate::claude::wire::parse_frame(invalid_key).unwrap(),
             false,
         );
-        // Errored, and the failure is not shown a second time.
         assert_eq!(done_of(&done), (DoneStatus::Errored, None));
-        // Without the assistant's code, the result's own text is the error.
         assert_eq!(
             done_of(&normalize_one(invalid_key)),
             (
@@ -3327,7 +2993,6 @@ mod tests {
                 if message.contains("overloaded") && message.contains("3 of 10")
         ));
         assert_eq!(retry(&mut norm, 4), vec![heartbeat.clone()]);
-        // The next turn may notice its own retries.
         norm.normalize(
             crate::claude::wire::parse_frame(r#"{"type":"result","subtype":"success"}"#).unwrap(),
             false,
@@ -3363,8 +3028,6 @@ mod tests {
 
     #[test]
     fn known_failure_subtypes_keep_mapped_wording() {
-        // A known run-failure subtype stays visible with human wording even
-        // when its errors array is all diagnostics (or empty).
         let done = result_done(
             r#"{"type":"result","subtype":"error_max_turns","errors":["[ede_diagnostic] turn aborted (max) stop_reason=null"]}"#,
         );
