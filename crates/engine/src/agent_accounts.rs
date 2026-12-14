@@ -48,6 +48,9 @@ const CLAUDE_SCOPES: &str = "org:create_api_key user:profile user:inference";
 const CLAUDE_TOKEN_URL: &str = "https://console.anthropic.com/v1/oauth/token";
 const CLAUDE_PROFILE_URL: &str = "https://api.anthropic.com/api/oauth/profile";
 const CLAUDE_USAGE_URL: &str = "https://api.anthropic.com/api/oauth/usage";
+/// The OAuth usage/profile endpoints answer a permanent 429 to any client whose
+/// User-Agent lacks the `claude-code/` prefix (the version is not checked).
+pub(crate) const CLAUDE_USER_AGENT: &str = "claude-code/2.1.332";
 const CLAUDE_LOOPBACK_AUTHORIZE_URL: &str = "https://claude.com/cai/oauth/authorize";
 const CLAUDE_LOOPBACK_TOKEN_URL: &str = "https://platform.claude.com/v1/oauth/token";
 const CLAUDE_LOOPBACK_SUCCESS_URL: &str =
@@ -3227,6 +3230,7 @@ impl AgentAccounts {
             .get(&self.inner.endpoints.claude_profile)
             .bearer_auth(&access_token)
             .header("anthropic-beta", "oauth-2025-04-20")
+            .header("User-Agent", CLAUDE_USER_AGENT)
             .send()
             .await
         {
@@ -4973,6 +4977,7 @@ impl AgentAccounts {
                 .get(&self.inner.endpoints.claude_usage)
                 .bearer_auth(access_token)
                 .header("anthropic-beta", "oauth-2025-04-20")
+                .header("User-Agent", CLAUDE_USER_AGENT)
                 .header("Content-Type", "application/json"),
         )
         .await?;

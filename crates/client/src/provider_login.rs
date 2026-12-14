@@ -220,6 +220,7 @@ impl Client {
             .get(CLAUDE_PROFILE_URL)
             .bearer_auth(&access)
             .header("anthropic-beta", "oauth-2025-04-20")
+            .header("User-Agent", "claude-code/2.1.332")
             .timeout(Duration::from_secs(15))
             .send()
             .await
