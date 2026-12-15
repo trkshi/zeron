@@ -6622,6 +6622,11 @@ async fn drive_run(
         std::collections::HashMap::new();
     let mut last_subagent_activity: Option<tokio::time::Instant> = None;
 
+    // The login this agent started with; a switch past it restarts the
+    // session once idle, so the next turn runs on the new login.
+    let mut login_switches = crate::agent_accounts::login_switches();
+    let login_at_start = crate::agent_accounts::login_switch_count(harness_id);
+
     let mut final_completed_turn = None;
     let mut final_outcome = None;
     let final_status = loop {
@@ -6739,14 +6744,21 @@ async fn drive_run(
                     }
                     continue;
                 }
+                Ok(()) = login_switches.changed() => {
+                    continue;
+                }
                 _ = tokio::time::sleep_until(tokio::time::Instant::now()),
                     if idle_since.is_some()
                         && !resume_state.voice_active.live()
-                        && inner.registry.update_pending(harness_id)
+                        && (inner.registry.update_pending(harness_id)
+                            || crate::agent_accounts::login_switch_count(harness_id) != login_at_start)
                         && !turn.background_live()
                         && (subagents.is_empty()
                             || last_subagent_activity.is_none_or(|at| at.elapsed() >= subagent_silence)) =>
                 {
+                    if !inner.registry.update_pending(harness_id) {
+                        tracing::info!(chat = %chat_id, "idle session stopped: its agent's login was switched");
+                    }
                     if let Some(token) = lock(&inner.runs)
                         .get(&chat_id)
                         .filter(|h| h.run_id == run_id)

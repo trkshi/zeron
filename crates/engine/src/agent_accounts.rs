@@ -51,6 +51,21 @@ const CLAUDE_USAGE_URL: &str = "https://api.anthropic.com/api/oauth/usage";
 /// The OAuth usage/profile endpoints answer a permanent 429 to any client whose
 /// User-Agent lacks the `claude-code/` prefix (the version is not checked).
 pub(crate) const CLAUDE_USER_AGENT: &str = "claude-code/2.1.332";
+
+/// How many times each harness has had a saved login switched in. A running
+/// agent can keep the login it started with in memory (Codex's app-server
+/// does, and refreshes and rewrites it), so sessions restart once idle when
+/// their harness's count moves past the one they started at.
+static LOGIN_SWITCHES: std::sync::LazyLock<tokio::sync::watch::Sender<HashMap<HarnessId, u64>>> =
+    std::sync::LazyLock::new(|| tokio::sync::watch::Sender::new(HashMap::new()));
+
+pub(crate) fn login_switches() -> tokio::sync::watch::Receiver<HashMap<HarnessId, u64>> {
+    LOGIN_SWITCHES.subscribe()
+}
+
+pub(crate) fn login_switch_count(harness: HarnessId) -> u64 {
+    LOGIN_SWITCHES.borrow().get(&harness).copied().unwrap_or(0)
+}
 const CLAUDE_LOOPBACK_AUTHORIZE_URL: &str = "https://claude.com/cai/oauth/authorize";
 const CLAUDE_LOOPBACK_TOKEN_URL: &str = "https://platform.claude.com/v1/oauth/token";
 const CLAUDE_LOOPBACK_SUCCESS_URL: &str =
@@ -1084,18 +1099,23 @@ impl AgentAccounts {
         harness: HarnessId,
         account_id: &str,
     ) -> Result<AgentAccountsSnapshot, EngineError> {
-        if harness != HarnessId::ClaudeCode {
+        let switched = if harness != HarnessId::ClaudeCode {
             let activated = self.activate_unpublished(harness, account_id).await;
-            return self.published(activated);
+            self.published(activated)
+        } else {
+            let accounts = self.clone();
+            let account_id = account_id.to_owned();
+            tokio::spawn(async move {
+                let activated = accounts.activate_unpublished(harness, &account_id).await;
+                accounts.published(activated)
+            })
+            .await
+            .map_err(|err| EngineError::Other(format!("account activation task failed: {err}")))?
+        };
+        if switched.is_ok() {
+            LOGIN_SWITCHES.send_modify(|counts| *counts.entry(harness).or_default() += 1);
         }
-        let accounts = self.clone();
-        let account_id = account_id.to_owned();
-        tokio::spawn(async move {
-            let activated = accounts.activate_unpublished(harness, &account_id).await;
-            accounts.published(activated)
-        })
-        .await
-        .map_err(|err| EngineError::Other(format!("account activation task failed: {err}")))?
+        switched
     }
 
     async fn activate_unpublished(
