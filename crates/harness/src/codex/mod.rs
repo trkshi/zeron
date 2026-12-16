@@ -1804,6 +1804,12 @@ async fn run_session(session: Session) {
     let mut escalation: Option<tokio::task::JoinHandle<()>> = None;
     #[cfg_attr(not(unix), allow(unused_mut))]
     let mut torn_down: Vec<crate::process::Tracked> = Vec::new();
+    // A question Codex raised with its non-blocking `request_user_input_async`
+    // tool, shown in Zeron's prompt and not yet answered.
+    let mut async_question: Option<(
+        tokio::sync::oneshot::Receiver<Vec<UserInputAnswer>>,
+        Vec<UserInputQuestion>,
+    )> = None;
 
     'main: loop {
         tokio::select! {
@@ -1950,6 +1956,15 @@ async fn run_session(session: Session) {
                             if phase == Phase::Completed {
                                 let id = item.get("id").and_then(Value::as_str).unwrap_or("");
                                 let text = item.get("text").and_then(Value::as_str).unwrap_or("");
+                                let asked = async_questions(item);
+                                if !asked.is_empty() {
+                                    async_question = Some(((request_input)(asked.clone()), asked));
+                                    // Its text is only Codex's bullet rendering of
+                                    // the question the prompt now shows.
+                                    if !streamed_text.contains(id) {
+                                        continue 'main;
+                                    }
+                                }
                                 if !streamed_text.contains(id)
                                     && !text.is_empty()
                                     && !send(&event_tx, AgentEvent::TextDelta { text: text.into() }).await
@@ -2014,6 +2029,28 @@ async fn run_session(session: Session) {
                         }
                         router.note_completed(&id);
                         stop_when_announced = false;
+                        if let Some((answer, asked)) = async_question.take() {
+                            // Codex asked without blocking and ended its turn: hold
+                            // the turn on the question, as a blocking ask would, and
+                            // carry the answer (or whatever is sent instead) into
+                            // the next turn.
+                            tokio::select! {
+                                answers = answer => {
+                                    if let Some(text) = answers.ok().and_then(|a| answer_text(&asked, &a)) {
+                                        queued_steers.push_front((text, None));
+                                    }
+                                }
+                                msg = steering.recv(), if steering_open && !interrupted => match msg {
+                                    Some(msg) => queued_steers.push_back((msg.prompt, msg.config)),
+                                    None => steering_open = false,
+                                },
+                                _ = turn.stop_requested(), if !interrupted => {
+                                    stopping = true;
+                                    queued_steers.clear();
+                                }
+                                _ = interrupt.cancelled() => {}
+                            }
+                        }
                         let interrupted_turn = interrupted
                             || stopping
                             || params.pointer("/turn/status").and_then(Value::as_str) == Some("interrupted");
@@ -2285,6 +2322,40 @@ async fn run_session(session: Session) {
                     if done_current && router.active.is_none() && queued_steers.is_empty() {
                         break 'main;
                     }
+                }
+            },
+
+            answers = async {
+                match async_question.as_mut() {
+                    Some((answer, _)) => answer.await.ok(),
+                    None => std::future::pending().await,
+                }
+            }, if !done_current && !interrupted => {
+                // Answered while Codex works on: it reads the answer as a steer,
+                // the user message its async ask waits for.
+                let Some((_, asked)) = async_question.take() else { continue 'main };
+                let Some(text) = answers.and_then(|a| answer_text(&asked, &a)) else { continue 'main };
+                match router.active.clone() {
+                    Some(expected) if queued_steers.is_empty() && !current_native => {
+                        let client_id = new_message_id();
+                        let steer_params = json!({
+                            "threadId": thread_id,
+                            "expectedTurnId": expected,
+                            "clientUserMessageId": client_id,
+                            "input": prompt_input(&text),
+                        });
+                        match client.request("turn/steer", steer_params).await {
+                            Ok(_) => accepted_steers.push_back(client_id),
+                            Err(e) => {
+                                tracing::debug!(
+                                    target: "zeron_harness::codex",
+                                    "answer steer rejected (queued as next turn): {e}"
+                                );
+                                queued_steers.push_back((text, None));
+                            }
+                        }
+                    }
+                    _ => queued_steers.push_back((text, None)),
                 }
             },
 
@@ -2810,6 +2881,64 @@ fn user_input_questions(params: &Value) -> Vec<(String, UserInputQuestion)> {
         .collect()
 }
 
+/// Questions Codex (0.177+) asked with `request_user_input_async`. That tool
+/// returns at once; the questions reach the client on an `agentMessage` item
+/// (`"delivery": "async"`, `"questions": [{title, options}]`) whose `text` is a
+/// bullet rendering of them, and the answer goes back as a user message.
+fn async_questions(item: &Value) -> Vec<UserInputQuestion> {
+    item.get("questions")
+        .and_then(Value::as_array)
+        .map(|a| a.as_slice())
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|q| {
+            let title = q.get("title").and_then(Value::as_str)?.trim();
+            (!title.is_empty()).then(|| UserInputQuestion {
+                note: None,
+                id: new_message_id(),
+                header: "Codex question".into(),
+                question: title.to_owned(),
+                options: q
+                    .get("options")
+                    .and_then(Value::as_array)
+                    .map(|a| a.iter().filter_map(Value::as_str).map(str::to_owned).collect())
+                    .unwrap_or_default(),
+                prefill: None,
+                multiline: false,
+                multi_select: false,
+            })
+        })
+        .collect()
+}
+
+/// The user message that answers an async ask; `None` when nothing was picked.
+fn answer_text(asked: &[UserInputQuestion], answers: &[UserInputAnswer]) -> Option<String> {
+    let picked: Vec<(&UserInputQuestion, String)> = asked
+        .iter()
+        .filter_map(|q| {
+            let labels = &answers.iter().find(|a| a.question_id == q.id)?.labels;
+            let text = labels
+                .iter()
+                .map(|l| l.trim())
+                .filter(|l| !l.is_empty())
+                .collect::<Vec<_>>()
+                .join(", ");
+            (!text.is_empty()).then_some((q, text))
+        })
+        .collect();
+    match picked.as_slice() {
+        [] => None,
+        [(_, only)] if asked.len() == 1 => Some(only.clone()),
+        _ => Some(
+            picked
+                .iter()
+                .map(|(q, a)| format!("{}: {a}", q.question))
+                .collect::<Vec<_>>()
+                .join("\n"),
+        ),
+    }
+}
+
 fn approval_question(method: &str, params: &Value) -> UserInputQuestion {
     if method.contains("commandExecution") {
         let command = match params.get("command") {
@@ -3047,6 +3176,37 @@ mod tests {
         assert!(!harness.reconfigures_in_place(&live, &zeron_only));
         assert_eq!(harness.access_modes(), &AccessMode::WITH_AUTO);
         assert!(harness.supports_plan());
+    }
+
+    #[test]
+    fn async_asks_become_prompts_and_answers_become_a_message() {
+        let item = json!({
+            "type": "agentMessage", "id": "call_1", "delivery": "async",
+            "text": "Which first?\n- Docs\n- Tests",
+            "questions": [
+                {"title": "Which first?", "options": ["Docs", "Tests"]},
+                {"title": "  "},
+                {"title": "Anything else?"},
+            ],
+        });
+        let asked = async_questions(&item);
+        assert_eq!(asked.len(), 2);
+        assert_eq!(asked[0].question, "Which first?");
+        assert_eq!(asked[0].options, ["Docs", "Tests"]);
+        assert!(asked[1].options.is_empty());
+        assert!(async_questions(&json!({"type": "agentMessage", "text": "hi"})).is_empty());
+
+        let pick = |q: &UserInputQuestion, labels: &[&str]| UserInputAnswer {
+            question_id: q.id.clone(),
+            labels: labels.iter().map(|l| l.to_string()).collect(),
+        };
+        assert_eq!(answer_text(&asked[..1], &[pick(&asked[0], &["Tests"])]).as_deref(), Some("Tests"));
+        assert_eq!(
+            answer_text(&asked, &[pick(&asked[0], &["Docs"]), pick(&asked[1], &["no"])]).as_deref(),
+            Some("Which first?: Docs\nAnything else?: no"),
+        );
+        assert_eq!(answer_text(&asked, &[]), None);
+        assert_eq!(answer_text(&asked[..1], &[pick(&asked[0], &[" "])]), None);
     }
 
     #[test]
