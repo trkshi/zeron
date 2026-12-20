@@ -19,11 +19,11 @@
 //!                `assistant/message` per model call, by model; a call
 //!                rewritten into a newer generation counts once by its id.
 //!
-//! A file is read again only when its size or modified time changes.
+//! Plain logs resume at the last newline. Changed DSH logs are decoded whole.
 
 use std::collections::{HashMap, HashSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
-use std::io::{BufRead, BufReader};
+use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -86,36 +86,87 @@ struct Call {
     id: Option<u64>,
 }
 
-struct Memo {
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Stamp {
     len: u64,
     modified: SystemTime,
-    calls: Arc<[Call]>,
+    #[cfg(unix)]
+    identity: (u64, u64),
+    #[cfg(not(unix))]
+    identity: Option<SystemTime>,
 }
 
+impl Stamp {
+    fn of(meta: &std::fs::Metadata) -> Option<Self> {
+        #[cfg(unix)]
+        use std::os::unix::fs::MetadataExt;
+
+        Some(Self {
+            len: meta.len(),
+            modified: meta.modified().ok()?,
+            #[cfg(unix)]
+            identity: (meta.dev(), meta.ino()),
+            #[cfg(not(unix))]
+            identity: meta.created().ok(),
+        })
+    }
+
+    fn extends(self, old: Self) -> bool {
+        #[cfg(not(unix))]
+        if self.identity.is_none() {
+            return false;
+        }
+        self.identity == old.identity && self.len > old.len && self.modified >= old.modified
+    }
+}
+
+struct Memo {
+    stamp: Stamp,
+    /// Reader state and calls through the last newline. Keep ids on the
+    /// calls: deduplication happens *after* the report's date filter.
+    log: LogReader,
+    offset: u64,
+    /// Length and hash of a small sample ending at the observed EOF.
+    boundary: (usize, u64),
+    /// A final JSON value without a newline still counts for this snapshot,
+    /// but may change on append. Never commit it to the reader state.
+    trailing: Vec<Call>,
+}
+
+impl Memo {
+    fn calls(&self) -> impl Iterator<Item = &Call> {
+        self.log.calls.iter().chain(&self.trailing)
+    }
+}
+
+/// Hold this for the report so workers can own and extend the old readers
+/// without cloning their call histories or racing another report.
 static MEMO: LazyLock<Mutex<HashMap<PathBuf, Memo>>> = LazyLock::new(Default::default);
-/// One report at a time: two at once would read the same files twice.
-static REPORTING: Mutex<()> = Mutex::new(());
 
 /// The usage over the past `days` days to `now` (one: the past 24 hours, by
 /// the hour; more: by local calendar day, today last).
 pub fn report(dirs: &LogDirs, days: u32, now: DateTime<Local>) -> TokenUsage {
-    let _one = REPORTING.lock().unwrap_or_else(PoisonError::into_inner);
+    let mut memo = MEMO.lock().unwrap_or_else(PoisonError::into_inner);
     let (starts_ms, end_ms) = periods(days.clamp(1, MAX_DAYS), now);
     let since_ms = starts_ms.first().copied().unwrap_or(end_ms).max(0);
     let since = (UNIX_EPOCH + Duration::from_millis(since_ms as u64))
         .checked_sub(QUIET_FOR)
         .unwrap_or(UNIX_EPOCH);
 
-    let mut files = Vec::new();
-    for (harness, dir) in &dirs.dirs {
-        find_logs(*harness, dir, since, &mut files);
-    }
+    let walks = parallel_map(dirs.dirs.iter().collect(), |root: &(HarnessId, PathBuf)| {
+        find_logs(root.0, &root.1, since)
+    });
+    let mut files: Vec<_> = walks.into_iter().flatten().collect();
     // (A stable order, so which copy of a repeated call counts never varies.)
     files.sort_by(|a, b| a.path.cmp(&b.path));
 
     let mut tally = Tally::new(starts_ms, end_ms);
-    for (file, calls) in files.iter().zip(read_logs(&files)) {
-        for call in calls.iter() {
+    read_logs(&files, &mut memo);
+    for file in files {
+        let Some(entry) = memo.get(&file.path) else {
+            continue;
+        };
+        for call in entry.calls() {
             tally.count(file.harness, call);
         }
     }
@@ -162,8 +213,7 @@ fn midnight_ms(day: NaiveDate) -> i64 {
 struct LogFile {
     harness: HarnessId,
     path: PathBuf,
-    len: u64,
-    modified: SystemTime,
+    stamp: Stamp,
 }
 
 fn is_log(harness: HarnessId, path: &Path) -> bool {
@@ -178,7 +228,8 @@ fn is_log(harness: HarnessId, path: &Path) -> bool {
 }
 
 /// Every log under `root` written to since `since`.
-fn find_logs(harness: HarnessId, root: &Path, since: SystemTime, out: &mut Vec<LogFile>) {
+fn find_logs(harness: HarnessId, root: &Path, since: SystemTime) -> Vec<LogFile> {
+    let mut out = Vec::new();
     let mut pending = vec![root.to_path_buf()];
     while let Some(dir) = pending.pop() {
         let Ok(entries) = std::fs::read_dir(&dir) else {
@@ -195,65 +246,77 @@ fn find_logs(harness: HarnessId, root: &Path, since: SystemTime, out: &mut Vec<L
                 let Ok(meta) = entry.metadata() else {
                     continue;
                 };
-                let Ok(modified) = meta.modified() else {
+                let Some(stamp) = Stamp::of(&meta) else {
                     continue;
                 };
-                if modified >= since {
-                    out.push(LogFile { harness, path, len: meta.len(), modified });
+                if stamp.modified >= since {
+                    out.push(LogFile { harness, path, stamp });
                 }
             }
         }
     }
+    out
 }
 
-/// Each file's calls, from the memo where it hasn't changed, the rest read
-/// on a few threads.
-fn read_logs(files: &[LogFile]) -> Vec<Arc<[Call]>> {
-    let mut calls: Vec<Option<Arc<[Call]>>> = {
-        let memo = MEMO.lock().unwrap_or_else(PoisonError::into_inner);
-        files
-            .iter()
-            .map(|file| {
-                memo.get(&file.path)
-                    .filter(|m| m.len == file.len && m.modified == file.modified)
-                    .map(|m| m.calls.clone())
-            })
-            .collect()
-    };
-    let unread: Vec<usize> = (0..files.len()).filter(|&i| calls[i].is_none()).collect();
-    if !unread.is_empty() {
-        let threads = std::thread::available_parallelism().map_or(4, |n| n.get()).clamp(1, 8);
-        let per_thread = unread.len().div_ceil(threads);
-        let read: Vec<(usize, Arc<[Call]>)> = std::thread::scope(|scope| {
-            let workers: Vec<_> = unread
-                .chunks(per_thread)
-                .map(|share| {
-                    scope.spawn(move || {
-                        share
-                            .iter()
-                            .filter_map(|&i| Some((i, Arc::<[Call]>::from(read_log(&files[i])?))))
-                            .collect::<Vec<_>>()
-                    })
+/// Workers take the next job off the end as soon as they're free. Contiguous
+/// slices of a path-sorted list can put all the big files on one worker.
+fn parallel_map<T: Send, U: Send>(jobs: Vec<T>, run: impl Fn(T) -> U + Sync) -> Vec<U> {
+    if jobs.len() <= 1 {
+        return jobs.into_iter().map(run).collect();
+    }
+    let threads = std::thread::available_parallelism().map_or(4, |n| n.get()).min(8).min(jobs.len());
+    let queue = Mutex::new(jobs);
+    std::thread::scope(|scope| {
+        let workers: Vec<_> = (0..threads)
+            .map(|_| {
+                scope.spawn(|| {
+                    std::iter::from_fn(|| queue.lock().unwrap_or_else(PoisonError::into_inner).pop())
+                        .map(&run)
+                        .collect::<Vec<_>>()
                 })
-                .collect();
-            workers.into_iter().flat_map(|w| w.join().unwrap_or_default()).collect()
-        });
-        let mut memo = MEMO.lock().unwrap_or_else(PoisonError::into_inner);
-        for (i, read) in read {
-            let file = &files[i];
-            memo.insert(
-                file.path.clone(),
-                Memo { len: file.len, modified: file.modified, calls: read.clone() },
-            );
-            calls[i] = Some(read);
+            })
+            .collect();
+        workers.into_iter().flat_map(|w| w.join().unwrap_or_default()).collect()
+    })
+}
+
+/// Bring this report's files up to date in the memo. Failed reads are
+/// retried next time, never cached as a successful prefix or counted from a
+/// stale reader.
+fn read_logs(files: &[LogFile], memo: &mut HashMap<PathBuf, Memo>) {
+    let mut current = HashMap::with_capacity(files.len());
+    let mut unread = Vec::new();
+    for file in files {
+        match memo.remove_entry(&file.path) {
+            Some((path, entry)) if entry.stamp == file.stamp && entry.log.harness == file.harness => {
+                current.insert(path, entry);
+            }
+            old => unread.push((file, old.map(|(_, entry)| entry))),
         }
     }
-    calls.into_iter().map(|c| c.unwrap_or_else(|| Arc::<[Call]>::from(Vec::new()))).collect()
+    // Files outside this report's range stay cached, so switching back to a
+    // wider range doesn't re-read them; only logs that are gone are dropped.
+    memo.retain(|path, _| path.exists());
+    memo.extend(current);
+    unread.sort_unstable_by_key(|(file, _)| file.stamp.len);
+    let read = parallel_map(unread, |(file, old)| {
+        read_log(file, old).map(|entry| (file.path.clone(), entry))
+    });
+    memo.extend(read.into_iter().flatten());
 }
 
-fn read_log(file: &LogFile) -> Option<Vec<Call>> {
+/// A truncate and regrow between scans can look like an append even on
+/// the same inode. Sample the last line we already have in memory.
+fn boundary(line: &[u8]) -> (usize, u64) {
+    let sample = &line[line.len().saturating_sub(256)..];
+    let mut h = DefaultHasher::new();
+    sample.hash(&mut h);
+    (sample.len(), h.finish())
+}
+
+fn read_log(file: &LogFile, old: Option<Memo>) -> Option<Memo> {
     if file.harness == HarnessId::Dsh {
-        // (Compressed: read whole, then line by line.)
+        // The compressed length is not a resumable JSONL offset.
         let text = zeron_harness::acp::read_dsh_session_log(&file.path)?;
         let mut log = LogReader::new(file.harness);
         for line in text.split(|byte| *byte == b'\n') {
@@ -261,21 +324,56 @@ fn read_log(file: &LogFile) -> Option<Vec<Call>> {
                 log.line(line.trim_end());
             }
         }
-        return Some(log.calls);
+        return Some(Memo { stamp: file.stamp, log, offset: 0, boundary: (0, 0), trailing: Vec::new() });
     }
-    let mut reader = BufReader::with_capacity(64 * 1024, std::fs::File::open(&file.path).ok()?);
-    let mut log = LogReader::new(file.harness);
+
+    // Stat the open handle in case the path was replaced after the walk.
+    // Bound the read to that snapshot so concurrent appends wait for the
+    // next report instead of being counted twice.
+    let mut input = std::fs::File::open(&file.path).ok()?;
+    let stamp = Stamp::of(&input.metadata().ok()?)?;
     let mut bytes = Vec::new();
-    loop {
+    let mut log = LogReader::new(file.harness);
+    let mut offset = 0;
+    if let Some(entry) = old.filter(|m| m.log.harness == file.harness && stamp.extends(m.stamp)) {
+        let (n, _) = entry.boundary;
+        input.seek(SeekFrom::Start(entry.stamp.len - n as u64)).ok()?;
+        bytes.resize(n, 0);
+        input.read_exact(&mut bytes).ok()?;
+        if boundary(&bytes) == entry.boundary {
+            log = entry.log;
+            offset = entry.offset;
+        }
+        if offset != entry.stamp.len {
+            input.seek(SeekFrom::Start(offset)).ok()?;
+        }
+    }
+    let mut reader = BufReader::with_capacity(64 * 1024, input.take(stamp.len - offset));
+    let mut trailing = Vec::new();
+    while offset < stamp.len {
         bytes.clear();
-        if reader.read_until(b'\n', &mut bytes).ok()? == 0 {
+        let n = reader.read_until(b'\n', &mut bytes).ok()? as u64;
+        if n == 0 {
+            return None; // Truncated while we were reading.
+        }
+        if !bytes.ends_with(b"\n") {
+            if offset + n != stamp.len {
+                return None;
+            }
+            if let Ok(line) = std::str::from_utf8(&bytes) {
+                let mut last = LogReader::new(file.harness);
+                last.codex = log.codex.clone();
+                last.line(line.trim_end());
+                trailing = last.calls;
+            }
             break;
         }
+        offset += n;
         if let Ok(line) = std::str::from_utf8(&bytes) {
             log.line(line.trim_end());
         }
     }
-    Some(log.calls)
+    Some(Memo { stamp, log, offset, boundary: boundary(&bytes), trailing })
 }
 
 /// A whole, positive count (anything else is none).
@@ -321,7 +419,7 @@ struct ClaudeMessage {
 /// Where a Codex log is: its session, the model its turns use, the last
 /// usage it reported (repeats are the same call), and whether it is still
 /// replaying a parent's history.
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct CodexState {
     session: Option<Arc<str>>,
     model: Option<Arc<str>>,
@@ -435,7 +533,14 @@ impl LogReader {
     }
 
     fn codex(&mut self, line: &str) {
-        if !["token_count", "turn_context", "session_meta"].iter().any(|k| line.contains(k)) {
+        // Tool output often mentions these names or quotes entire events.
+        // Look for JSON strings, retaining the old filter for escaped types.
+        if ![r#""token_count""#, r#""turn_context""#, r#""session_meta""#]
+            .iter()
+            .any(|k| line.contains(k))
+            && !(line.contains(r"\u")
+                && ["token_count", "turn_context", "session_meta"].iter().any(|k| line.contains(k)))
+        {
             return;
         }
         let Ok(entry) = serde_json::from_str::<Value>(line) else {
@@ -756,6 +861,7 @@ impl Tally {
 mod tests {
     use super::*;
     use chrono::Datelike;
+    use std::io::Write;
 
     fn read(harness: HarnessId, lines: &[String]) -> Vec<Call> {
         let mut log = LogReader::new(harness);
@@ -765,12 +871,89 @@ mod tests {
         log.calls
     }
 
-    fn tally(harness: HarnessId, calls: &[Call]) -> TokenUsage {
+    fn tally<'a>(harness: HarnessId, calls: impl IntoIterator<Item = &'a Call>) -> TokenUsage {
         let mut tally = Tally::new(vec![0], i64::MAX);
         for call in calls {
             tally.count(harness, call);
         }
         tally.into_usage(false)
+    }
+
+    fn append(path: &Path, text: &str) {
+        let mut out = std::fs::OpenOptions::new().append(true).create(true).open(path).unwrap();
+        out.write_all(text.as_bytes()).unwrap();
+    }
+
+    /// Compare each refresh, including its provisional last line, to an
+    /// independent parse from byte zero.
+    fn refresh(harness: HarnessId, path: &Path, memo: &mut HashMap<PathBuf, Memo>) -> TokenUsage {
+        let files = find_logs(harness, path.parent().unwrap(), UNIX_EPOCH);
+        read_logs(&files, memo);
+        let usage = tally(harness, memo[path].calls());
+        let text = std::fs::read_to_string(path).unwrap();
+        let lines: Vec<_> = text.lines().map(str::to_owned).collect();
+        assert_eq!(usage, tally(harness, &read(harness, &lines)));
+        usage
+    }
+
+    #[test]
+    fn claude_resumes_before_a_split_duplicate_frame() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("session.jsonl");
+        let harness = HarnessId::ClaudeCode;
+        let mut memo = HashMap::new();
+        let frame = r#"{"type":"assistant","timestamp":"2026-11-01T09:00:00Z","sessionId":"a","requestId":"r1","message":{"id":"m1","model":"claude-x","usage":{"output_tokens":3}}}"#;
+        let (start, end) = frame.split_at(frame.len() / 2);
+        append(&path, &format!("{frame}\n{start}"));
+        assert_eq!(refresh(harness, &path, &mut memo).slices[0].calls, 1);
+        assert_eq!(memo[&path].offset, frame.len() as u64 + 1);
+        #[cfg(unix)]
+        let model = memo[&path].log.calls[0].model.clone();
+
+        let next = frame.replace("r1", "r2");
+        append(&path, &format!("{end}\n{next}"));
+        let usage = refresh(harness, &path, &mut memo);
+        assert_eq!((usage.slices[0].calls, usage.slices[0].tokens.output), (2, 6));
+        // Equality alone would also pass if every refresh re-read the file.
+        #[cfg(unix)]
+        assert!(Arc::ptr_eq(&model, &memo[&path].log.calls[0].model));
+        assert_eq!(memo[&path].trailing.len(), 1);
+        append(&path, "\n");
+        assert_eq!(refresh(harness, &path, &mut memo), usage);
+        assert!(memo[&path].trailing.is_empty());
+    }
+
+    #[test]
+    fn shrinking_or_replacing_a_log_discards_the_old_reader() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("updates.jsonl");
+        let harness = HarnessId::Grok;
+        let mut memo = HashMap::new();
+        let turn = r#"{"timestamp":1793000000,"params":{"sessionId":"g","update":{"sessionUpdate":"turn_completed","prompt_id":"p","usage":{"inputTokens":5}}}}"#;
+        append(&path, &format!("{turn}\n"));
+        assert_eq!(refresh(harness, &path, &mut memo).slices[0].tokens.total(), 5);
+        std::fs::write(&path, "{}\n").unwrap();
+        assert!(refresh(harness, &path, &mut memo).slices.is_empty());
+
+        // Rewritten in place, now longer than the cached "{}\n".
+        std::fs::write(&path, format!("{turn}\n")).unwrap();
+        assert_eq!(refresh(harness, &path, &mut memo).slices[0].tokens.total(), 5);
+
+        #[cfg(unix)]
+        {
+            // Same size and mtime, but a new inode.
+            let replacement = dir.path().join("new");
+            let mut other = std::fs::File::create(&replacement).unwrap();
+            writeln!(other, "{}", turn.replace(":5}", ":9}")).unwrap();
+            other.set_modified(memo[&path].stamp.modified).unwrap();
+            std::fs::rename(replacement, &path).unwrap();
+            assert_eq!(refresh(harness, &path, &mut memo).slices[0].tokens.total(), 9);
+        }
+        read_logs(&[], &mut memo);
+        assert_eq!(memo.len(), 1, "an existing log outside the range stays cached");
+        std::fs::remove_file(&path).unwrap();
+        read_logs(&[], &mut memo);
+        assert!(memo.is_empty(), "a deleted log is dropped");
     }
 
     #[test]
@@ -811,14 +994,13 @@ mod tests {
         assert_eq!(usage.sessions, [SessionCount { harness: HarnessId::ClaudeCode, sessions: 1 }]);
     }
 
-    #[test]
-    fn codex_skips_repeats_and_a_forks_replayed_history() {
+    fn codex_fork() -> [String; 7] {
         let count = |at: &str, input: u64| {
             format!(
                 r#"{{"timestamp":"{at}","type":"event_msg","payload":{{"type":"token_count","info":{{"last_token_usage":{{"input_tokens":{input},"cached_input_tokens":20,"output_tokens":3}}}}}}}}"#
             )
         };
-        let lines = [
+        [
             r#"{"timestamp":"2026-11-01T10:00:00.000Z","type":"session_meta","payload":{"id":"kid","forked_from_id":"mum"}}"#.to_owned(),
             r#"{"timestamp":"2026-11-01T10:00:00.050Z","type":"turn_context","payload":{"model":"gpt-x"}}"#.to_owned(),
             count("2026-11-01T10:00:00.100Z", 50),
@@ -826,12 +1008,38 @@ mod tests {
             count("2026-11-01T10:00:04.000Z", 70),
             count("2026-11-01T10:00:05.000Z", 70),
             count("2026-11-01T10:00:08.000Z", 80),
-        ];
+        ]
+    }
+
+    #[test]
+    fn codex_skips_repeats_and_a_forks_replayed_history() {
+        let lines = codex_fork();
         let calls = read(HarnessId::Codex, &lines);
         let fresh: Vec<u64> = calls.iter().map(|c| c.tokens.fresh_input).collect();
         assert_eq!(fresh, [50, 60]);
         assert_eq!(&*calls[0].session, "kid");
         assert_eq!(&*calls[0].model, "gpt-x");
+    }
+
+    #[test]
+    fn codex_keeps_the_replay_gap_and_last_usage_across_appends() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("rollout.jsonl");
+        let mut memo = HashMap::new();
+        for (line, expected) in codex_fork().iter().zip([0, 0, 0, 0, 1, 1, 2]) {
+            append(&path, line);
+            let usage = refresh(HarnessId::Codex, &path, &mut memo);
+            assert_eq!(usage.slices.iter().map(|slice| slice.calls).sum::<u64>(), expected);
+            append(&path, "\n");
+            assert_eq!(refresh(HarnessId::Codex, &path, &mut memo), usage);
+        }
+    }
+
+    #[test]
+    fn codex_filter_keeps_escaped_event_types() {
+        let mut log = LogReader::new(HarnessId::Codex);
+        log.line(r#"{"type":"turn\u005fcontext","payload":{"model":"gpt-x","note":"a turn_context"}}"#);
+        assert_eq!(log.codex.model.as_deref(), Some("gpt-x"));
     }
 
     #[test]
