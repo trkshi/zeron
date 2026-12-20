@@ -224,7 +224,7 @@ pub fn stage(captured: Captured, dir: &std::path::Path) -> Result<Staged, Captur
     })
 }
 
-fn appshot_dir() -> PathBuf {
+pub(crate) fn appshot_dir() -> PathBuf {
     std::env::temp_dir().join("zeron-zgx-appshots")
 }
 
@@ -344,7 +344,7 @@ pub fn tag_attachments(list: Value, shots: &[Shown]) -> Value {
             if let Some(bundle) = &shot.bundle {
                 meta.push(("bundle", Value::from(bundle.as_str())));
             }
-            let mut out: Vec<(&str, Value)> = fields.iter().map(|(k, v)| (k.as_ref(), v.clone())).collect();
+            let mut out: Vec<(&str, Value)> = fields.iter().map(|f| (f.0.as_ref(), f.1.clone())).collect();
             out.push(("appshot", Value::record(meta)));
             Value::record(out)
         })

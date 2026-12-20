@@ -12,7 +12,7 @@ mod dsh_log;
 pub fn read_dsh_session_log(path: &std::path::Path) -> Option<Vec<u8>> {
     dsh_log::read_log(path)
 }
-mod normalize;
+pub(crate) mod normalize;
 mod permission;
 mod subagent;
 mod subagent_devin;

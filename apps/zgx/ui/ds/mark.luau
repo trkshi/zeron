@@ -7,6 +7,7 @@ export type Name =
 	| "opencode"
 	| "antigravity"
 	| "pi"
+	| "omp"
 	| "hermes"
 	| "muse"
 	| "deepseek"
@@ -29,6 +30,7 @@ local FILES: { [Name]: string } = {
 	opencode = "opencode-mark-dark",
 	antigravity = "antigravity-mark.png",
 	pi = "pi-mark",
+	omp = "omp-mark",
 	hermes = "hermes-mark",
 	muse = "muse-mark",
 	-- The DeepSeek Harness: DeepSeek's whale in its brand blue (the
@@ -51,6 +53,7 @@ local MONO: { [Name]: boolean } = {
 	cursor = true,
 	devin = true,
 	hermes = true,
+	omp = true,
 	["provider-anthropic"] = true,
 	["provider-openai"] = true,
 	["provider-openrouter"] = true,

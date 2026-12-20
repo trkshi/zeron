@@ -7,7 +7,7 @@ use std::{
 
 use serde_json::{Value as Json, json};
 use zgx_desktop::WindowContext;
-use zgx_script::{ScriptHost, Shared, Value};
+use zgx_script::{List, ScriptHost, Shared, Str, Value};
 
 use crate::auth::text;
 use crate::engine::{
@@ -221,8 +221,8 @@ struct Built {
 }
 
 struct Aside {
-    runs: Vec<(Rc<str>, Rc<[Value]>)>,
-    blocks: Rc<[Value]>,
+    runs: Vec<(Str, List)>,
+    blocks: List,
 }
 
 const LONG_REPLY: usize = 48;
@@ -230,7 +230,7 @@ const RUN: u64 = 32;
 const RUN_MOST: usize = 64;
 
 thread_local! {
-    static ASIDE: RefCell<rustc_hash::FxHashMap<Rc<str>, std::rc::Weak<Aside>>> = RefCell::default();
+    static ASIDE: RefCell<rustc_hash::FxHashMap<Str, std::rc::Weak<Aside>>> = RefCell::default();
 }
 
 fn starts_run(id: &str) -> bool {
@@ -251,7 +251,7 @@ fn guess_block(block: &Value) -> f64 {
                     *chars = 0;
                 }
             };
-            let text = s("text").unwrap_or_else(|| Rc::from(""));
+            let text = s("text").unwrap_or_default();
             for line in text.split('\n') {
                 if line.trim_start().starts_with("```") {
                     if fenced {
@@ -304,7 +304,7 @@ fn block_sum(block: &Value) -> u64 {
 
 fn set_aside(row: Value) -> (Value, Option<Rc<Aside>>) {
     let Value::Map(fields) = &row else { return (row, None) };
-    let field = |key: &str| fields.iter().find(|(k, _)| &**k == key).map(|(_, v)| v);
+    let field = |key: &str| fields.iter().find(|f| &*f.0 == key).map(|f| &f.1);
     let settled = matches!(field("role"), Some(Value::Str(r)) if &**r == "assistant")
         && matches!(field("streaming"), Some(Value::Bool(false)));
     let (Some(Value::Str(id)), Some(Value::List(blocks))) = (field("id"), field("blocks")) else {
@@ -315,7 +315,7 @@ fn set_aside(row: Value) -> (Value, Option<Rc<Aside>>) {
     }
     let id_of = |b: &Value| match b.field("id") {
         Some(Value::Str(s)) => s.clone(),
-        _ => Rc::from(""),
+        _ => Str::default(),
     };
     let mut cuts: Vec<(usize, usize)> = Vec::new();
     let mut from = 0;
@@ -329,7 +329,7 @@ fn set_aside(row: Value) -> (Value, Option<Rc<Aside>>) {
     let mut runs = Vec::with_capacity(cuts.len());
     let mut listed = Vec::with_capacity(cuts.len());
     for (from, to) in cuts {
-        let slice: Rc<[Value]> = blocks[from..to].iter().cloned().collect();
+        let slice: List = blocks[from..to].iter().cloned().collect();
         let key = id_of(&slice[0]);
         let guess = slice.iter().map(|b| guess_block(b) + 12.).sum::<f64>() - 12.;
         let sum = slice.iter().fold(0u64, |h, b| h.wrapping_mul(31).wrapping_add(block_sum(b)));
@@ -343,7 +343,7 @@ fn set_aside(row: Value) -> (Value, Option<Rc<Aside>>) {
     }
     let aside = Rc::new(Aside { runs, blocks: blocks.clone() });
     let mut kept: Vec<(&str, Value)> =
-        fields.iter().filter(|(k, _)| !matches!(&**k, "blocks" | "tools")).map(|(k, v)| (&**k, v.clone())).collect();
+        fields.iter().filter(|f| !matches!(&*f.0, "blocks" | "tools")).map(|f| (&*f.0, f.1.clone())).collect();
     kept.push(("runs", Value::List(listed.into())));
     ASIDE.with_borrow_mut(|held| {
         if held.len() >= 64 {
@@ -358,10 +358,10 @@ fn aside_of(id: &str) -> Option<Rc<Aside>> {
     ASIDE.with_borrow(|held| held.get(id).and_then(std::rc::Weak::upgrade))
 }
 
-fn text_field(arg: &Value, key: &str) -> Rc<str> {
+fn text_field(arg: &Value, key: &str) -> Str {
     match arg.field(key) {
         Some(Value::Str(s)) => s.clone(),
-        _ => Rc::from(""),
+        _ => Str::default(),
     }
 }
 
@@ -415,7 +415,7 @@ fn built_for(entry: &Json, context: &Rc<RowContext>, fold: bool) -> Built {
     let row = match row {
         Some(_) if fold && entry["status"].as_str() != Some("streaming") => match (entry["id"].as_str(), serde_json::to_vec(entry)) {
             (Some(id), Ok(bytes)) => Some(Value::folded(
-                id.into(),
+                Str::from(id),
                 FoldedEntry {
                     bytes: {
                         let bytes = compressed(&bytes);
@@ -711,6 +711,7 @@ pub(crate) fn known_harness_name(id: &str) -> &str {
         "devin" => "Devin",
         "opencode" => "OpenCode",
         "pi" => "Pi",
+        "omp" => "Oh My Pi",
         "hermes" => "Hermes",
         "antigravity" => "Antigravity",
         "muse" => "Muse",
@@ -857,7 +858,7 @@ impl Chats {
 }
 
 fn one_row_per_id(list: &mut Vec<Value>) {
-    let mut ids: std::collections::HashSet<Rc<str>> = std::collections::HashSet::with_capacity(list.len());
+    let mut ids: std::collections::HashSet<Str> = std::collections::HashSet::with_capacity(list.len());
     list.retain(|row| match row.field("id") {
         Some(Value::Str(id)) => ids.insert(id.clone()),
         _ => true,
@@ -914,8 +915,8 @@ pub fn install(_cx: &mut WindowContext, host: &ScriptHost) {
     chats.ask_parts_shared.borrow_mut().push(host.shared("chat.ask_details", chats.ask_details_value()));
     let view = Rc::new(View {
         session: host.shared("chat.session", Value::Nil),
-        messages: host.shared("chat.messages", Value::List(Rc::from([]))),
-        subagents: host.shared("chat.subagents", Value::List(Rc::from([]))),
+        messages: host.shared("chat.messages", Value::List(zgx_script::List::from([]))),
+        subagents: host.shared("chat.subagents", Value::List(zgx_script::List::from([]))),
         draft: host.shared("chat.draft", draft_value("", "")),
         rpc: RefCell::default(),
         open: RefCell::default(),
@@ -948,6 +949,10 @@ pub fn install(_cx: &mut WindowContext, host: &ScriptHost) {
     });
 
     reply_functions(host);
+    host.function("chat.image_previewable", |arg| {
+        let path = text(&arg);
+        Value::Bool(path.is_empty() || previewable_local_image(&path))
+    });
     let v = view.clone();
     host.action("chat.open", move |id| {
         let id = text(&id);
@@ -1150,8 +1155,8 @@ fn lane_view(host: &ScriptHost, slot: &str) -> Rc<View> {
     let chats = CHATS.with(Rc::clone);
     let view = Rc::new(View {
         session: host.shared(&format!("chat.lane.{slot}.session"), Value::Nil),
-        messages: host.shared(&format!("chat.lane.{slot}.messages"), Value::List(Rc::from([]))),
-        subagents: host.shared(&format!("chat.lane.{slot}.subagents"), Value::List(Rc::from([]))),
+        messages: host.shared(&format!("chat.lane.{slot}.messages"), Value::List(zgx_script::List::from([]))),
+        subagents: host.shared(&format!("chat.lane.{slot}.subagents"), Value::List(zgx_script::List::from([]))),
         draft: host.shared(&format!("chat.lane.{slot}.draft"), draft_value("", "")),
         rpc: RefCell::default(),
         open: RefCell::default(),
@@ -3258,8 +3263,8 @@ impl View {
         if has_rows {
             self.publish_messages();
         } else {
-            self.messages.set(Value::List(Rc::from([])));
-            self.subagents.set(Value::List(Rc::from([])));
+            self.messages.set(Value::List(zgx_script::List::from([])));
+            self.subagents.set(Value::List(zgx_script::List::from([])));
         }
         self.draft.set(draft_value("", ""));
         self.subscribe();
@@ -3281,8 +3286,8 @@ impl View {
         self.generation.set(self.generation.get() + 1);
         self.snapshot.set(true);
         *self.open.borrow_mut() = Some(Open { id: id.clone(), ..Open::default() });
-        self.messages.set(Value::List(Rc::from([])));
-        self.subagents.set(Value::List(Rc::from([])));
+        self.messages.set(Value::List(zgx_script::List::from([])));
+        self.subagents.set(Value::List(zgx_script::List::from([])));
         self.draft.set(draft_value("", ""));
         self.publish_session();
         let generation = self.generation.get();
@@ -3829,6 +3834,10 @@ impl View {
             chats.after_create.borrow_mut().entry(id).or_default().push(req);
             return Ok(());
         }
+        let field = |key: &str| req.field(key).map(text).filter(|s| !s.is_empty());
+        let cwd = field("cwd")
+            .or_else(|| chat["cwd"].as_str().map(Into::into))
+            .unwrap_or_else(|| "~".into());
         let mut paths = Vec::new();
         let mut images = 0;
         let mut sent_as: std::collections::HashMap<String, String> = std::collections::HashMap::new();
@@ -3840,10 +3849,13 @@ impl View {
             if path.is_empty() {
                 continue;
             }
-            if a.field("kind").map(text).as_deref() == Some("image") {
+            let is_img = a.field("kind").map(text).as_deref() == Some("image") || is_image(&path);
+            if is_img {
                 images += 1;
             }
-            if a.field("on_host").is_some_and(Value::truthy) {
+            if a.field("on_host").is_some_and(Value::truthy)
+                || use_local_path_directly(&path, is_img, Some(&cwd), target.as_deref())
+            {
                 paths.push(path);
                 continue;
             }
@@ -3869,7 +3881,12 @@ impl View {
                     paths.push(at)
                 }
                 Err(why) => {
-                    self.mark_failed(&id, &message_id, None);
+                    if fresh {
+                        chats.starting.borrow_mut().remove(&id);
+                        chats.publish_views();
+                    }
+                    self.forget_pending(&id, &message_id);
+                    self.publish_messages();
                     return Err(why);
                 }
             }
@@ -3929,10 +3946,6 @@ impl View {
         }
         let set_config = fresh.then(|| json!({ "op": "setChatConfig", "chatId": id, "config": config }));
         let switching = fresh && changes_agent(&chat["config"], &config);
-        let field = |key: &str| req.field(key).map(text).filter(|s| !s.is_empty());
-        let cwd = field("cwd")
-            .or_else(|| chat["cwd"].as_str().map(Into::into))
-            .unwrap_or_else(|| "~".into());
         let mut request = run_request(&config, &cwd);
         request["prompt"] = json!(prompt);
         if !paths.is_empty() {
@@ -4313,6 +4326,7 @@ impl View {
             "action": action,
         });
         let target = chats.target(&chat);
+        let cwd = chat["cwd"].as_str();
         if action == "commit" {
             params["text"] = json!(args.field("text").map(text).unwrap_or_default());
             params["expectedTextHash"] = lease.hash.clone();
@@ -4323,7 +4337,11 @@ impl View {
                     if path.is_empty() {
                         continue;
                     }
-                    if a.field("on_host").is_some_and(Value::truthy) {
+                    let is_img =
+                        a.field("kind").map(text).as_deref() == Some("image") || is_image(&path);
+                    if a.field("on_host").is_some_and(Value::truthy)
+                        || use_local_path_directly(&path, is_img, cwd, target.as_deref())
+                    {
                         paths.push(path);
                         continue;
                     }
@@ -4627,6 +4645,58 @@ async fn command_with(chat: &str, command: Json, transfers: &[Json]) -> Result<(
 }
 
 const MAX_ATTACHMENT_BYTES: u64 = 24 * 1024 * 1024;
+const MAX_IMAGE_PREVIEW_BYTES: u64 = MAX_ATTACHMENT_BYTES;
+const UPLOAD_RAW_CHUNK: usize = (CHUNK / 4) * 3;
+
+fn previewable_local_image(path: &str) -> bool {
+    match std::fs::metadata(path) {
+        Ok(meta) => meta.is_file() && meta.len() <= MAX_IMAGE_PREVIEW_BYTES,
+        Err(_) => true,
+    }
+}
+
+fn path_is_within(path: &std::path::Path, root: &std::path::Path) -> bool {
+    if path.as_os_str().is_empty() || root.as_os_str().is_empty() {
+        return false;
+    }
+    if let (Ok(canon_path), Ok(canon_root)) =
+        (std::fs::canonicalize(path), std::fs::canonicalize(root))
+    {
+        return canon_path.starts_with(&canon_root);
+    }
+    path.starts_with(root)
+}
+
+fn use_local_path_directly(
+    path: &str,
+    is_img: bool,
+    cwd: Option<&str>,
+    target: Option<&str>,
+) -> bool {
+    if target.is_some() {
+        return false;
+    }
+    let file = std::path::Path::new(path);
+    if path_is_within(file, &crate::pasted::folder())
+        || path_is_within(file, &crate::appshots::appshot_dir())
+    {
+        return false;
+    }
+    if is_img {
+        let in_cwd = cwd
+            .filter(|dir| !dir.is_empty())
+            .map(std::path::Path::new)
+            .filter(|dir| dir.is_absolute())
+            .is_some_and(|dir| path_is_within(file, dir));
+        if !in_cwd
+            && std::fs::metadata(file)
+                .is_ok_and(|meta| meta.is_file() && meta.len() <= MAX_ATTACHMENT_BYTES)
+        {
+            return false;
+        }
+    }
+    true
+}
 
 async fn off_thread<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> Option<T> {
     let (tx, mut rx) = zgx::task::latest();
@@ -4680,6 +4750,57 @@ async fn upload(path: &str, name: &str, target: Option<&str>) -> Result<String, 
     upload_as(&new_id(), path, name, target).await
 }
 
+struct UploadChunkRead {
+    data: Option<String>,
+    eof: bool,
+}
+
+fn open_upload_file(path: &str, max_bytes: u64) -> Result<std::fs::File, Outcome> {
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY);
+    }
+    let file = options.open(path).map_err(|_| "failed")?;
+    let meta = file.metadata().map_err(|_| "failed")?;
+    if !meta.is_file() {
+        return Err("failed");
+    }
+    if meta.len() > max_bytes {
+        return Err("too_large");
+    }
+    Ok(file)
+}
+
+fn read_upload_chunk(
+    file: &mut std::fs::File,
+    total_read: &mut u64,
+    max_bytes: u64,
+    chunk_bytes: usize,
+) -> Result<UploadChunkRead, Outcome> {
+    use std::io::Read as _;
+
+    let mut buf = vec![0u8; chunk_bytes];
+    let mut filled = 0usize;
+    let mut eof = false;
+    while filled < buf.len() {
+        let n = file.read(&mut buf[filled..]).map_err(|_| "failed")?;
+        if n == 0 {
+            eof = true;
+            break;
+        }
+        filled += n;
+        *total_read = total_read.saturating_add(n as u64);
+        if *total_read > max_bytes {
+            return Err("too_large");
+        }
+    }
+    let data = (filled > 0).then(|| base64(&buf[..filled]));
+    Ok(UploadChunkRead { data, eof })
+}
+
 async fn upload_as(
     upload_id: &str,
     path: &str,
@@ -4687,38 +4808,48 @@ async fn upload_as(
     target: Option<&str>,
 ) -> Result<String, Outcome> {
     let owned = path.to_owned();
-    let encoded = off_thread(move || -> Result<String, Outcome> {
-        let meta = std::fs::metadata(&owned).map_err(|_| "failed")?;
-        if !meta.is_file() {
-            return Err("failed");
-        }
-        if meta.len() > MAX_ATTACHMENT_BYTES {
-            return Err("too_large");
-        }
-        let bytes = std::fs::read(&owned).map_err(|_| "failed")?;
-        Ok(base64(&bytes))
-    })
-    .await
-    .ok_or("failed")??;
+    let mut file = off_thread(move || open_upload_file(&owned, MAX_ATTACHMENT_BYTES))
+        .await
+        .ok_or("failed")??;
     let routed = |mut p: Json| {
         if let Some(t) = target {
             p["targetDeviceId"] = json!(t);
         }
         p
     };
-    let mut seq = 0;
-    let mut at = 0;
-    while at < encoded.len() || seq == 0 {
-        let end = (at + CHUNK).min(encoded.len());
+    let mut seq = 0u64;
+    let mut total_read = 0u64;
+    loop {
+        let (returned_file, read_so_far, chunk) = off_thread(move || {
+            let chunk = read_upload_chunk(
+                &mut file,
+                &mut total_read,
+                MAX_ATTACHMENT_BYTES,
+                UPLOAD_RAW_CHUNK,
+            );
+            (file, total_read, chunk)
+        })
+        .await
+        .ok_or("failed")?;
+        file = returned_file;
+        total_read = read_so_far;
+        let UploadChunkRead { data, eof } = chunk?;
+        let data = match data {
+            Some(data) => data,
+            None if seq == 0 => String::new(),
+            None => break,
+        };
         engine::get()
             .call(
                 "UploadChunk",
-                routed(json!({ "uploadId": upload_id, "seq": seq, "data": &encoded[at..end] })),
+                routed(json!({ "uploadId": upload_id, "seq": seq, "data": data })),
             )
             .await
             .map_err(|e| engine::outcome(&e))?;
         seq += 1;
-        at = end;
+        if eof {
+            break;
+        }
     }
     let file_name = base_name(name);
     let committed = engine::get()
@@ -4803,7 +4934,7 @@ fn merged_config(config: &Json, args: &Value) -> Json {
         {
             next.insert(key.clone(), v.clone());
         }
-        for (key, choice) in picked.iter() {
+        for zgx_script::Field(key, choice) in picked.iter() {
             if let Value::Str(choice) = choice
                 && !choice.is_empty()
             {
@@ -5139,7 +5270,7 @@ fn attachments_value(paths: &[String]) -> Value {
                     .file_name()
                     .and_then(|n| n.to_str())
                     .unwrap_or(p);
-                let image = is_image(p);
+                let image = is_image(p) && previewable_local_image(p);
                 let mut fields = vec![
                     ("kind", Value::from(if image { "image" } else { "file" })),
                     ("name", Value::from(name)),
@@ -5504,14 +5635,14 @@ fn settle(entry: &mut Entry, at: usize, older_todo: &mut Option<(usize, Json)>) 
 
 #[derive(Default)]
 struct Seen {
-    words: std::collections::HashSet<Rc<str>>,
-    records: HashMap<Rc<str>, Value>,
+    words: std::collections::HashSet<Str>,
+    records: HashMap<Str, Value>,
 }
 
 const COMMON_LEN: usize = 16;
 const COMMON_MOST: usize = 4096;
 thread_local! {
-    static COMMON: RefCell<std::collections::HashSet<Rc<str>>> = RefCell::default();
+    static COMMON: RefCell<std::collections::HashSet<Str>> = RefCell::default();
     static ROW_BUILD: RefCell<Option<RowBuild>> = const { RefCell::new(None) };
     static LIVE_TOOLS: RefCell<rustc_hash::FxHashMap<String, [Option<(Json, Option<Value>)>; 2]>> = RefCell::default();
     static LIVE_PASS: RefCell<Option<rustc_hash::FxHashMap<(*const Json, bool), Option<Value>>>> = const { RefCell::new(None) };
@@ -5535,7 +5666,7 @@ struct RowBuild {
     tools: HashMap<*const Json, Option<Value>>,
 }
 
-fn share_word(text: &mut Rc<str>, own: &mut std::collections::HashSet<Rc<str>>) {
+fn share_word(text: &mut Str, own: &mut std::collections::HashSet<Str>) {
     if text.len() <= COMMON_LEN {
         let shared = COMMON.with_borrow_mut(|common| {
             if let Some(known) = common.get(&**text) {
@@ -5563,13 +5694,13 @@ fn share_parts(value: &mut Value, seen: &mut Seen) {
     match value {
         Value::Str(text) => share_word(text, &mut seen.words),
         Value::List(items) => {
-            if let Some(items) = Rc::get_mut(items) {
+            if let Some(items) = zgx_script::List::get_mut(items) {
                 items.iter_mut().for_each(|item| share_parts(item, seen));
             }
         }
         Value::Map(fields) => {
-            if let Some(fields) = Rc::get_mut(fields) {
-                for (key, field) in fields.iter_mut() {
+            if let Some(fields) = zgx_script::Map::get_mut(fields) {
+                for zgx_script::Field(key, field) in fields.iter_mut() {
                     share_word(key, &mut seen.words);
                     share_parts(field, seen);
                 }
@@ -5858,7 +5989,7 @@ fn subagents_in(message: &Value) -> Option<Rc<[Value]>> {
 }
 
 #[derive(Default)]
-struct Subagents(Vec<Value>, std::collections::HashSet<Rc<str>>);
+struct Subagents(Vec<Value>, std::collections::HashSet<Str>);
 
 impl Subagents {
     fn add(&mut self, found: Option<&[Value]>) {
@@ -7127,7 +7258,7 @@ fn todos(open: &Open) -> Value {
     let latest = latest_todo(open.entries.iter().rev().filter_map(|e| e.json.as_ref()))
         .or(open.older_todo.as_ref().map(|(_, part)| part));
     let Some(part) = latest else {
-        return Value::List(Rc::from([]));
+        return Value::List(zgx_script::List::from([]));
     };
     let items: Vec<Value> = part["call"]["items"]
         .as_array()
@@ -7174,10 +7305,10 @@ fn from_its_send(row: Value, id: &str, prompt: Option<&(String, f64)>) -> Value 
 
 fn with_fields<const N: usize>(record: Value, extra: [(&str, Value); N]) -> Value {
     let Value::Map(fields) = &record else { return record };
-    let mut all: Vec<(std::rc::Rc<str>, Value)> = fields.iter().cloned().collect();
+    let mut all: Vec<zgx_script::Field> = fields.iter().cloned().collect();
     for (key, value) in extra {
-        all.retain(|(k, _)| &**k != key);
-        all.push((key.into(), value));
+        all.retain(|f| &*f.0 != key);
+        all.push((key, value).into());
     }
     Value::record(all)
 }
@@ -7457,21 +7588,8 @@ fn new_id() -> String {
 }
 
 fn base64(bytes: &[u8]) -> String {
-    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
-    for chunk in bytes.chunks(3) {
-        let n = match chunk.len() {
-            3 => (u32::from(chunk[0]) << 16) | (u32::from(chunk[1]) << 8) | u32::from(chunk[2]),
-            2 => (u32::from(chunk[0]) << 16) | (u32::from(chunk[1]) << 8),
-            _ => u32::from(chunk[0]) << 16,
-        };
-        let sym = |shift: u32| TABLE[((n >> shift) & 63) as usize] as char;
-        out.push(sym(18));
-        out.push(sym(12));
-        out.push(if chunk.len() > 1 { sym(6) } else { '=' });
-        out.push(if chunk.len() > 2 { sym(0) } else { '=' });
-    }
-    out
+    use base64::Engine as _;
+    base64::engine::general_purpose::STANDARD.encode(bytes)
 }
 
 #[cfg(test)]
@@ -7713,8 +7831,8 @@ mod tests {
         let mut row = Value::record([
             ("text", Value::from(words)),
             ("copy", Value::from(words)),
-            ("tools", Value::List(Rc::from([tool()]))),
-            ("blocks", Value::List(Rc::from([Value::record([("kind", Value::from("group")), ("tools", Value::List(Rc::from([tool()])))])]))),
+            ("tools", Value::List(zgx_script::List::from([tool()]))),
+            ("blocks", Value::List(zgx_script::List::from([Value::record([("kind", Value::from("group")), ("tools", Value::List(zgx_script::List::from([tool()])))])]))),
         ]);
         let before = row.clone();
         drop(before.clone());
@@ -7725,9 +7843,9 @@ mod tests {
         let tools = row.field("tools").unwrap().list();
         let grouped = row.field("blocks").unwrap().list()[0].field("tools").unwrap().list();
         let (Value::Map(one), Value::Map(two)) = (&tools[0], &grouped[0]) else { panic!("records") };
-        assert!(Rc::ptr_eq(one, two), "one copy of a tool");
+        assert!(zgx_script::Map::ptr_eq(one, two), "one copy of a tool");
         let (Some(Value::Str(text)), Some(Value::Str(copy))) = (row.field("text"), row.field("copy")) else { panic!("words") };
-        assert!(Rc::ptr_eq(text, copy), "one copy of its words");
+        assert!(Str::ptr_eq(text, copy), "one copy of its words");
     }
 
     #[test]
@@ -7745,7 +7863,7 @@ mod tests {
         let tools = row.field("tools").unwrap().list();
         let grouped = row.field("blocks").unwrap().list()[0].field("tools").unwrap().list();
         let (Value::Map(one), Value::Map(two)) = (&tools[1], &grouped[1]) else { panic!("records") };
-        assert!(Rc::ptr_eq(one, two), "one tool, in both layouts");
+        assert!(zgx_script::Map::ptr_eq(one, two), "one tool, in both layouts");
         assert!(super::ROW_BUILD.with_borrow(Option::is_none));
     }
 
@@ -9293,7 +9411,7 @@ mod tests {
         let picked = merged_config(&chat, &Value::record([("options", Value::record([("lead", Value::from("b"))]))]));
         assert!(runs_otherwise(&chat, &picked));
         assert_eq!(picked["modelOptions"], json!({ "lead": "b" }));
-        let none = merged_config(&chat, &Value::record([("options", Value::record::<&str>([]))]));
+        let none = merged_config(&chat, &Value::record([("options", Value::record::<zgx_script::Field>([]))]));
         assert_eq!(none["modelOptions"], json!({}));
     }
 
@@ -9527,6 +9645,125 @@ mod tests {
         assert_eq!(base64(b"Ma"), "TWE=");
         assert_eq!(base64(b"Man"), "TWFu");
         assert_eq!(base64(b"M"), "TQ==");
+    }
+
+    #[test]
+    fn local_chats_pass_large_and_non_image_paths_directly_but_upload_remote_and_ephemeral() {
+        let root = std::env::temp_dir().join(format!("zeron-zgx-local-att-{}", std::process::id()));
+        let workspace = root.join("repo");
+        let outside = root.join("downloads");
+        std::fs::create_dir_all(&workspace).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+
+        let big_log = outside.join("huge.log");
+        let f = std::fs::File::create(&big_log).unwrap();
+        f.set_len(MAX_ATTACHMENT_BYTES + 1024).unwrap();
+        drop(f);
+
+        let small_csv = outside.join("data.csv");
+        std::fs::write(&small_csv, b"a,b\n1,2\n").unwrap();
+
+        let small_img = outside.join("shot.png");
+        std::fs::write(&small_img, b"\x89PNG\r\n\x1a\n").unwrap();
+
+        let repo_img = workspace.join("logo.png");
+        std::fs::write(&repo_img, b"\x89PNG\r\n\x1a\n").unwrap();
+
+        let huge_img = outside.join("render.png");
+        let f = std::fs::File::create(&huge_img).unwrap();
+        f.set_len(MAX_IMAGE_PREVIEW_BYTES + 1).unwrap();
+        drop(f);
+
+        let pasted_img = crate::pasted::folder().join("Pasted image 1.png");
+        let appshot_img = crate::appshots::appshot_dir().join("shot.png");
+        let cwd = workspace.to_str();
+
+        // Local chats: non-images of any size, workspace images, and oversized images pass directly.
+        assert!(use_local_path_directly(big_log.to_str().unwrap(), false, cwd, None));
+        assert!(use_local_path_directly(small_csv.to_str().unwrap(), false, cwd, None));
+        assert!(use_local_path_directly(repo_img.to_str().unwrap(), true, cwd, None));
+        assert!(use_local_path_directly(huge_img.to_str().unwrap(), true, cwd, None));
+
+        // Local chats: small images outside cwd and ephemeral pasted/appshot files still upload.
+        assert!(!use_local_path_directly(small_img.to_str().unwrap(), true, cwd, None));
+        assert!(!use_local_path_directly(pasted_img.to_str().unwrap(), true, cwd, None));
+        assert!(!use_local_path_directly(appshot_img.to_str().unwrap(), true, cwd, None));
+
+        // Remote/Cloud chats: always upload local files.
+        assert!(!use_local_path_directly(big_log.to_str().unwrap(), false, cwd, Some("cloud-1")));
+        assert!(!use_local_path_directly(repo_img.to_str().unwrap(), true, cwd, Some("dev-2")));
+
+        // Oversized local images are not given preview src so ui.image won't read them on UI thread.
+        assert!(previewable_local_image(small_img.to_str().unwrap()));
+        assert!(!previewable_local_image(huge_img.to_str().unwrap()));
+        assert!(previewable_local_image("/nonexistent/remote/photo.png"));
+        let shown = attachments_value(&[
+            small_img.to_string_lossy().into_owned(),
+            huge_img.to_string_lossy().into_owned(),
+        ]);
+        let items = shown.list();
+        assert_eq!(items[0].field("kind"), Some(&Value::from("image")));
+        assert!(items[0].field("src").is_some());
+        assert_eq!(items[1].field("kind"), Some(&Value::from("file")));
+        assert!(items[1].field("src").is_none());
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn streaming_upload_reader_chunks_without_intermediate_padding_and_enforces_cap() {
+        let root = std::env::temp_dir().join(format!("zeron-zgx-chunk-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+
+        let payload: Vec<u8> = (0..25).map(|i| i as u8).collect();
+        let file_path = root.join("sample.bin");
+        std::fs::write(&file_path, &payload).unwrap();
+
+        // Chunk size 9 (multiple of 3) yields 9 + 9 + 7 with padding only on the last chunk.
+        let mut file = open_upload_file(file_path.to_str().unwrap(), 100).unwrap();
+        let mut total = 0;
+        let mut joined = String::new();
+        let mut chunks = 0;
+        loop {
+            let chunk = read_upload_chunk(&mut file, &mut total, 100, 9).unwrap();
+            if let Some(data) = chunk.data {
+                if !chunk.eof {
+                    assert!(!data.contains('='), "non-final chunk had padding: {data}");
+                }
+                joined.push_str(&data);
+                chunks += 1;
+            }
+            if chunk.eof {
+                break;
+            }
+        }
+        assert_eq!(chunks, 3);
+        assert_eq!(total, payload.len() as u64);
+        assert_eq!(joined, base64(&payload));
+
+        // Oversized file is rejected upfront before reading.
+        let huge = root.join("huge.bin");
+        let f = std::fs::File::create(&huge).unwrap();
+        f.set_len(MAX_ATTACHMENT_BYTES + 1).unwrap();
+        drop(f);
+        assert_eq!(
+            open_upload_file(huge.to_str().unwrap(), MAX_ATTACHMENT_BYTES).unwrap_err(),
+            "too_large"
+        );
+
+        // Runtime growth beyond max_bytes is rejected mid-stream.
+        let mut file = open_upload_file(file_path.to_str().unwrap(), 100).unwrap();
+        let mut total = 0;
+        assert_eq!(
+            read_upload_chunk(&mut file, &mut total, 10, 9).unwrap().data.is_some(),
+            true
+        );
+        assert_eq!(
+            read_upload_chunk(&mut file, &mut total, 10, 9).err(),
+            Some("too_large")
+        );
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
@@ -9772,8 +10009,8 @@ mod tests {
         let view = |open: Open| {
             Rc::new(View {
                 session: app.host.shared("t.session", Value::Nil),
-                messages: app.host.shared("t.messages", Value::List(Rc::from([]))),
-                subagents: app.host.shared("t.subagents", Value::List(Rc::from([]))),
+                messages: app.host.shared("t.messages", Value::List(zgx_script::List::from([]))),
+                subagents: app.host.shared("t.subagents", Value::List(zgx_script::List::from([]))),
                 draft: app.host.shared("t.draft", draft_value("", "")),
                 rpc: RefCell::default(),
                 open: RefCell::new(Some(open)),
@@ -9818,8 +10055,8 @@ mod tests {
         let app = TestApp::new(|runtime| ScriptHost::inline(runtime, "app", "return ui.text { \"x\" }"));
         let view = Rc::new(View {
             session: app.host.shared("t.session", Value::Nil),
-            messages: app.host.shared("t.messages", Value::List(Rc::from([]))),
-            subagents: app.host.shared("t.subagents", Value::List(Rc::from([]))),
+            messages: app.host.shared("t.messages", Value::List(zgx_script::List::from([]))),
+            subagents: app.host.shared("t.subagents", Value::List(zgx_script::List::from([]))),
             draft: app.host.shared("t.draft", draft_value("", "")),
             rpc: RefCell::default(),
             open: RefCell::new(Some(Open { id: "c".into(), ..Open::default() })),
@@ -9856,8 +10093,8 @@ mod tests {
         let held: Vec<Entry> = (0..50).map(|i| Entry::new(reply(&format!("a{i}"), "done"))).collect();
         let view = Rc::new(View {
             session: app.host.shared("t.session", Value::Nil),
-            messages: app.host.shared("t.messages", Value::List(Rc::from([]))),
-            subagents: app.host.shared("t.subagents", Value::List(Rc::from([]))),
+            messages: app.host.shared("t.messages", Value::List(zgx_script::List::from([]))),
+            subagents: app.host.shared("t.subagents", Value::List(zgx_script::List::from([]))),
             draft: app.host.shared("t.draft", draft_value("", "")),
             rpc: RefCell::default(),
             open: RefCell::new(Some(Open { id: "c".into(), entries: held, heard: true, has_whole: true, ..Open::default() })),
@@ -9935,8 +10172,8 @@ mod tests {
         let held: Vec<Entry> = [prompt("u0"), reply("a0"), prompt("u1"), writing(thought)].into_iter().map(Entry::new).collect();
         let view = Rc::new(View {
             session: app.host.shared("t.session", Value::Nil),
-            messages: app.host.shared("t.messages", Value::List(Rc::from([]))),
-            subagents: app.host.shared("t.subagents", Value::List(Rc::from([]))),
+            messages: app.host.shared("t.messages", Value::List(zgx_script::List::from([]))),
+            subagents: app.host.shared("t.subagents", Value::List(zgx_script::List::from([]))),
             draft: app.host.shared("t.draft", draft_value("", "")),
             rpc: RefCell::default(),
             open: RefCell::new(Some(Open { id: "c".into(), entries: held, heard: true, has_whole: true, ..Open::default() })),
@@ -9975,8 +10212,8 @@ mod tests {
         let held: Vec<Entry> = (0..10).map(|i| Entry::new(reply(&format!("a{i}"), "done"))).collect();
         let view = Rc::new(View {
             session: app.host.shared("t.session", Value::Nil),
-            messages: app.host.shared("t.messages", Value::List(Rc::from([]))),
-            subagents: app.host.shared("t.subagents", Value::List(Rc::from([]))),
+            messages: app.host.shared("t.messages", Value::List(zgx_script::List::from([]))),
+            subagents: app.host.shared("t.subagents", Value::List(zgx_script::List::from([]))),
             draft: app.host.shared("t.draft", draft_value("", "")),
             rpc: RefCell::default(),
             open: RefCell::new(Some(Open { id: "c".into(), entries: held, heard: true, has_whole: true, ..Open::default() })),
@@ -10023,8 +10260,8 @@ mod tests {
         let held: Vec<Entry> = [prompt("u0"), reply("a0")].into_iter().map(Entry::new).collect();
         let view = Rc::new(View {
             session: app.host.shared("t.session", Value::Nil),
-            messages: app.host.shared("t.messages", Value::List(Rc::from([]))),
-            subagents: app.host.shared("t.subagents", Value::List(Rc::from([]))),
+            messages: app.host.shared("t.messages", Value::List(zgx_script::List::from([]))),
+            subagents: app.host.shared("t.subagents", Value::List(zgx_script::List::from([]))),
             draft: app.host.shared("t.draft", draft_value("", "")),
             rpc: RefCell::default(),
             open: RefCell::new(Some(Open { id: "c".into(), entries: held, heard: true, has_whole: true, ..Open::default() })),

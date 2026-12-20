@@ -1,6 +1,7 @@
 -- This Mac's preferences, as Settings sets them, kept across launches: the shipping app's device-local ones (crates/ui settings.rs, ui-settings.json), read by wha
 
 local PrivateText = require("@ds/private_text")
+local host = require("@app/screens/settings/host")
 
 local M = {}
 
@@ -56,6 +57,11 @@ M.conversation_width = ui.persist("settings_conversation_width", 736)
 M.animate_new_chat = ui.persist("settings_animate_new_chat", true)
 
 M.context_usage = ui.persist("settings_context_usage", "ring")
+
+M.heavier_text = ui.persist("settings_heavier_text", false)
+ui.effect(function()
+	pcall(host.invoke, "appearance.set_heavier_text", M.heavier_text:get())
+end)
 
 M.sounds = ui.persist("settings_sounds", true)
 local each = {

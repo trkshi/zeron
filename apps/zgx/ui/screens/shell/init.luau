@@ -18,6 +18,7 @@ local host = require("@app/screens/settings/host")
 local appearance = require("@app/screens/shell/appearance")
 local motion = require("@ds/motion")
 local rail = require("@app/screens/shell/rail")
+local CommandPalette = require("@ds/command_palette")
 
 local TITLE_H = 38
 
@@ -80,6 +81,25 @@ return function(): Node
 		local shared: any = boundary.load("@app/screens/chat/shared")
 		if shared and shared.focus then
 			shared.focus:add(1)
+		end
+	end
+	runs["shell.focus_composer"] = function()
+		if CommandPalette.type_path() or view.palette:peek() or view.add_project:peek() then
+			return
+		end
+		local panel: any = boundary.load("@app/screens/panel")
+		if panel and panel.address_in_browser and (panel.address_in_browser :: any)() == true then
+			return
+		end
+		if panel and panel.focus_in_lane and (panel.focus_in_lane :: any)() == true then
+			return
+		end
+		local name = route.current:peek().name
+		if name == "session" or name == "home" then
+			local shared: any = boundary.load("@app/screens/chat/shared")
+			if shared and shared.focus then
+				shared.focus:add(1)
+			end
 		end
 	end
 	runs["shell.palette"] = function()
@@ -355,7 +375,6 @@ return function(): Node
 				in_settings,
 				ui.column {
 					id = "shell-settings",
-					hook = false,
 					w_full = true,
 					h_full = true,
 					focusable = true,

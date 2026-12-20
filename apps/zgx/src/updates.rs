@@ -531,12 +531,14 @@ fn agent_name(harness: &HarnessId) -> &str {
         HarnessId::Hermes => "Hermes",
         HarnessId::Fx => "fx",
         HarnessId::Pi => "Pi",
+        HarnessId::Omp => "Oh My Pi",
         HarnessId::Opencode => "OpenCode",
         HarnessId::Antigravity => "Antigravity",
         HarnessId::Muse => "Muse Code",
         HarnessId::Dsh => "DeepSeek Harness",
         HarnessId::Mock => "Mock",
         HarnessId::Registry(agent) => agent.registry_id(),
+        HarnessId::Unrecognized(unknown) => unknown.slug(),
     }
 }
 
