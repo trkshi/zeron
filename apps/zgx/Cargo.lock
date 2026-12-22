@@ -30,7 +30,7 @@ dependencies = [
 [[package]]
 name = "accesskit_atspi_common"
 version = "0.19.1"
-source = "git+https://github.com/zeronsh/zgx?rev=95de34156c896dfe6899dde955f17d87f79887f7#95de34156c896dfe6899dde955f17d87f79887f7"
+source = "git+https://github.com/zeronsh/zgx?rev=09144063fa556483ee681b65a718fa723e00abaa#09144063fa556483ee681b65a718fa723e00abaa"
 dependencies = [
  "accesskit",
  "accesskit_consumer",
@@ -44,7 +44,7 @@ dependencies = [
 [[package]]
 name = "accesskit_consumer"
 version = "0.38.0"
-source = "git+https://github.com/zeronsh/zgx?rev=95de34156c896dfe6899dde955f17d87f79887f7#95de34156c896dfe6899dde955f17d87f79887f7"
+source = "git+https://github.com/zeronsh/zgx?rev=09144063fa556483ee681b65a718fa723e00abaa#09144063fa556483ee681b65a718fa723e00abaa"
 dependencies = [
  "accesskit",
  "hashbrown 0.16.1",
@@ -67,7 +67,7 @@ dependencies = [
 [[package]]
 name = "accesskit_macos"
 version = "0.26.3"
-source = "git+https://github.com/zeronsh/zgx?rev=95de34156c896dfe6899dde955f17d87f79887f7#95de34156c896dfe6899dde955f17d87f79887f7"
+source = "git+https://github.com/zeronsh/zgx?rev=09144063fa556483ee681b65a718fa723e00abaa#09144063fa556483ee681b65a718fa723e00abaa"
 dependencies = [
  "accesskit",
  "accesskit_consumer",
@@ -80,7 +80,7 @@ dependencies = [
 [[package]]
 name = "accesskit_unix"
 version = "0.22.1"
-source = "git+https://github.com/zeronsh/zgx?rev=95de34156c896dfe6899dde955f17d87f79887f7#95de34156c896dfe6899dde955f17d87f79887f7"
+source = "git+https://github.com/zeronsh/zgx?rev=09144063fa556483ee681b65a718fa723e00abaa#09144063fa556483ee681b65a718fa723e00abaa"
 dependencies = [
  "accesskit",
  "accesskit_atspi_common",
@@ -97,7 +97,7 @@ dependencies = [
 [[package]]
 name = "accesskit_windows"
 version = "0.34.0"
-source = "git+https://github.com/zeronsh/zgx?rev=95de34156c896dfe6899dde955f17d87f79887f7#95de34156c896dfe6899dde955f17d87f79887f7"
+source = "git+https://github.com/zeronsh/zgx?rev=09144063fa556483ee681b65a718fa723e00abaa#09144063fa556483ee681b65a718fa723e00abaa"
 dependencies = [
  "accesskit",
  "accesskit_consumer",
@@ -5191,24 +5191,31 @@ dependencies = [
 
 [[package]]
 name = "transcribe-cpp"
-version = "0.4.2"
+version = "0.6.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6cf6687b4c73890aea4515632afb1586d48998f22f38e02e3cfbcd7d1543cd4a"
+checksum = "ed958c9cb5e615db6d234747d45c02d20dafd7f61a67a89fde9c4cba4523ebba"
 dependencies = [
  "log",
  "thiserror 2.0.21",
  "transcribe-cpp-sys",
+ "transcribe-cpp-types",
 ]
 
 [[package]]
 name = "transcribe-cpp-sys"
-version = "0.4.2"
+version = "0.6.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "32f94fb1e9a3033101bbd500d02993cfc95e315f24417038fd42f1fd80e1059a"
+checksum = "7f20aca77f01e07a7080ee850286b03518e65514b7478348287d2c7a7c69473e"
 dependencies = [
  "cmake",
  "serde_json",
 ]
+
+[[package]]
+name = "transcribe-cpp-types"
+version = "0.6.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7e7f97482b15eaef61f3233de7ddbf6b0fcef437e87df2f714408c4b79112d91"
 
 [[package]]
 name = "transpose"
@@ -5904,7 +5911,7 @@ dependencies = [
 [[package]]
 name = "wgpu-hal"
 version = "29.0.4"
-source = "git+https://github.com/zeronsh/zgx?rev=95de34156c896dfe6899dde955f17d87f79887f7#95de34156c896dfe6899dde955f17d87f79887f7"
+source = "git+https://github.com/zeronsh/zgx?rev=09144063fa556483ee681b65a718fa723e00abaa#09144063fa556483ee681b65a718fa723e00abaa"
 dependencies = [
  "android_system_properties",
  "arrayvec",
@@ -6351,7 +6358,7 @@ checksum = "d6bbff5f0aada427a1e5a6da5f1f98158182f26556f345ac9e04d36d0ebed650"
 [[package]]
 name = "winit"
 version = "0.30.13"
-source = "git+https://github.com/zeronsh/zgx?rev=95de34156c896dfe6899dde955f17d87f79887f7#95de34156c896dfe6899dde955f17d87f79887f7"
+source = "git+https://github.com/zeronsh/zgx?rev=09144063fa556483ee681b65a718fa723e00abaa#09144063fa556483ee681b65a718fa723e00abaa"
 dependencies = [
  "ahash",
  "android-activity",
@@ -6530,7 +6537,7 @@ dependencies = [
 
 [[package]]
 name = "zatex"
-version = "0.3.33"
+version = "0.3.39"
 dependencies = [
  "ttf-parser",
 ]
@@ -6696,7 +6703,7 @@ checksum = "e13084392c5e4bc371903e2935a5eaeed24905a7511356b883835e18a78f6879"
 
 [[package]]
 name = "zeron-cli"
-version = "0.3.33"
+version = "0.3.39"
 dependencies = [
  "anyhow",
  "clap",
@@ -6711,7 +6718,7 @@ dependencies = [
 
 [[package]]
 name = "zeron-launch"
-version = "0.3.33"
+version = "0.3.39"
 dependencies = [
  "libc",
  "windows-sys 0.61.2",
@@ -6719,7 +6726,7 @@ dependencies = [
 
 [[package]]
 name = "zeron-notify"
-version = "0.3.33"
+version = "0.3.39"
 dependencies = [
  "objc",
  "sha2",
@@ -6728,18 +6735,19 @@ dependencies = [
 
 [[package]]
 name = "zeron-plugin-guard"
-version = "0.3.33"
+version = "0.3.39"
 dependencies = [
+ "libc",
  "serde_json",
 ]
 
 [[package]]
 name = "zeron-preview-label"
-version = "0.3.33"
+version = "0.3.39"
 
 [[package]]
 name = "zeron-proto"
-version = "0.3.33"
+version = "0.3.39"
 dependencies = [
  "chrono",
  "pulldown-cmark 0.12.2",
@@ -6750,7 +6758,7 @@ dependencies = [
 
 [[package]]
 name = "zeron-theme"
-version = "0.3.33"
+version = "0.3.39"
 dependencies = [
  "anyhow",
  "clap",
@@ -6764,7 +6772,7 @@ dependencies = [
 
 [[package]]
 name = "zeron-update"
-version = "0.3.33"
+version = "0.3.39"
 dependencies = [
  "anyhow",
  "futures",
@@ -6781,7 +6789,7 @@ dependencies = [
 
 [[package]]
 name = "zeron-visual"
-version = "0.3.33"
+version = "0.3.39"
 dependencies = [
  "base64 0.22.1",
  "gltf",
@@ -6793,7 +6801,7 @@ dependencies = [
 
 [[package]]
 name = "zeron-visual-gpu"
-version = "0.3.33"
+version = "0.3.39"
 dependencies = [
  "pollster",
  "tracing",
@@ -6803,7 +6811,7 @@ dependencies = [
 
 [[package]]
 name = "zeron-voice"
-version = "0.3.33"
+version = "0.3.39"
 dependencies = [
  "anyhow",
  "cpal",
@@ -6917,8 +6925,8 @@ dependencies = [
 
 [[package]]
 name = "zgx"
-version = "0.3.0"
-source = "git+https://github.com/zeronsh/zgx?rev=95de34156c896dfe6899dde955f17d87f79887f7#95de34156c896dfe6899dde955f17d87f79887f7"
+version = "0.4.1"
+source = "git+https://github.com/zeronsh/zgx?rev=09144063fa556483ee681b65a718fa723e00abaa#09144063fa556483ee681b65a718fa723e00abaa"
 dependencies = [
  "fixed_decimal",
  "foldhash 0.2.0",
@@ -6946,8 +6954,8 @@ dependencies = [
 
 [[package]]
 name = "zgx-3d"
-version = "0.3.0"
-source = "git+https://github.com/zeronsh/zgx?rev=95de34156c896dfe6899dde955f17d87f79887f7#95de34156c896dfe6899dde955f17d87f79887f7"
+version = "0.4.1"
+source = "git+https://github.com/zeronsh/zgx?rev=09144063fa556483ee681b65a718fa723e00abaa#09144063fa556483ee681b65a718fa723e00abaa"
 dependencies = [
  "bytemuck",
  "zgx",
@@ -6957,7 +6965,7 @@ dependencies = [
 [[package]]
 name = "zgx-alacritty-terminal"
 version = "0.26.9"
-source = "git+https://github.com/zeronsh/zgx?rev=95de34156c896dfe6899dde955f17d87f79887f7#95de34156c896dfe6899dde955f17d87f79887f7"
+source = "git+https://github.com/zeronsh/zgx?rev=09144063fa556483ee681b65a718fa723e00abaa#09144063fa556483ee681b65a718fa723e00abaa"
 dependencies = [
  "base64 0.22.1",
  "bitflags 2.13.2",
@@ -6982,7 +6990,7 @@ dependencies = [
 [[package]]
 name = "zgx-arboard"
 version = "3.6.3"
-source = "git+https://github.com/zeronsh/zgx?rev=95de34156c896dfe6899dde955f17d87f79887f7#95de34156c896dfe6899dde955f17d87f79887f7"
+source = "git+https://github.com/zeronsh/zgx?rev=09144063fa556483ee681b65a718fa723e00abaa#09144063fa556483ee681b65a718fa723e00abaa"
 dependencies = [
  "clipboard-win",
  "image",
@@ -6994,14 +7002,14 @@ dependencies = [
  "objc2-foundation 0.3.2",
  "parking_lot",
  "percent-encoding",
- "windows-sys 0.52.0",
+ "windows-sys 0.60.2",
  "x11rb",
 ]
 
 [[package]]
 name = "zgx-components"
-version = "0.3.0"
-source = "git+https://github.com/zeronsh/zgx?rev=95de34156c896dfe6899dde955f17d87f79887f7#95de34156c896dfe6899dde955f17d87f79887f7"
+version = "0.4.1"
+source = "git+https://github.com/zeronsh/zgx?rev=09144063fa556483ee681b65a718fa723e00abaa#09144063fa556483ee681b65a718fa723e00abaa"
 dependencies = [
  "zgx",
 ]
@@ -7009,7 +7017,7 @@ dependencies = [
 [[package]]
 name = "zgx-cosmic-text"
 version = "0.20.1"
-source = "git+https://github.com/zeronsh/zgx?rev=95de34156c896dfe6899dde955f17d87f79887f7#95de34156c896dfe6899dde955f17d87f79887f7"
+source = "git+https://github.com/zeronsh/zgx?rev=09144063fa556483ee681b65a718fa723e00abaa#09144063fa556483ee681b65a718fa723e00abaa"
 dependencies = [
  "bitflags 2.13.2",
  "fontdb",
@@ -7034,8 +7042,8 @@ dependencies = [
 
 [[package]]
 name = "zgx-desktop"
-version = "0.3.0"
-source = "git+https://github.com/zeronsh/zgx?rev=95de34156c896dfe6899dde955f17d87f79887f7#95de34156c896dfe6899dde955f17d87f79887f7"
+version = "0.4.1"
+source = "git+https://github.com/zeronsh/zgx?rev=09144063fa556483ee681b65a718fa723e00abaa#09144063fa556483ee681b65a718fa723e00abaa"
 dependencies = [
  "accesskit",
  "accesskit_consumer",
@@ -7085,13 +7093,13 @@ dependencies = [
 
 [[package]]
 name = "zgx-ghostty-sys"
-version = "0.3.0"
-source = "git+https://github.com/zeronsh/zgx?rev=95de34156c896dfe6899dde955f17d87f79887f7#95de34156c896dfe6899dde955f17d87f79887f7"
+version = "0.4.1"
+source = "git+https://github.com/zeronsh/zgx?rev=09144063fa556483ee681b65a718fa723e00abaa#09144063fa556483ee681b65a718fa723e00abaa"
 
 [[package]]
 name = "zgx-gpu"
-version = "0.3.0"
-source = "git+https://github.com/zeronsh/zgx?rev=95de34156c896dfe6899dde955f17d87f79887f7#95de34156c896dfe6899dde955f17d87f79887f7"
+version = "0.4.1"
+source = "git+https://github.com/zeronsh/zgx?rev=09144063fa556483ee681b65a718fa723e00abaa#09144063fa556483ee681b65a718fa723e00abaa"
 dependencies = [
  "ash",
  "bincode",
@@ -7133,7 +7141,7 @@ dependencies = [
 [[package]]
 name = "zgx-harfrust"
 version = "0.5.6"
-source = "git+https://github.com/zeronsh/zgx?rev=95de34156c896dfe6899dde955f17d87f79887f7#95de34156c896dfe6899dde955f17d87f79887f7"
+source = "git+https://github.com/zeronsh/zgx?rev=09144063fa556483ee681b65a718fa723e00abaa#09144063fa556483ee681b65a718fa723e00abaa"
 dependencies = [
  "bitflags 2.13.2",
  "bytemuck",
@@ -7145,7 +7153,7 @@ dependencies = [
 [[package]]
 name = "zgx-mlua"
 version = "0.12.11"
-source = "git+https://github.com/zeronsh/zgx?rev=95de34156c896dfe6899dde955f17d87f79887f7#95de34156c896dfe6899dde955f17d87f79887f7"
+source = "git+https://github.com/zeronsh/zgx?rev=09144063fa556483ee681b65a718fa723e00abaa#09144063fa556483ee681b65a718fa723e00abaa"
 dependencies = [
  "bstr",
  "either",
@@ -7160,7 +7168,7 @@ dependencies = [
 [[package]]
 name = "zgx-mlua-sys"
 version = "0.13.2"
-source = "git+https://github.com/zeronsh/zgx?rev=95de34156c896dfe6899dde955f17d87f79887f7#95de34156c896dfe6899dde955f17d87f79887f7"
+source = "git+https://github.com/zeronsh/zgx?rev=09144063fa556483ee681b65a718fa723e00abaa#09144063fa556483ee681b65a718fa723e00abaa"
 dependencies = [
  "cc",
  "cfg-if",
@@ -7171,13 +7179,13 @@ dependencies = [
 
 [[package]]
 name = "zgx-module"
-version = "0.3.0"
-source = "git+https://github.com/zeronsh/zgx?rev=95de34156c896dfe6899dde955f17d87f79887f7#95de34156c896dfe6899dde955f17d87f79887f7"
+version = "0.4.1"
+source = "git+https://github.com/zeronsh/zgx?rev=09144063fa556483ee681b65a718fa723e00abaa#09144063fa556483ee681b65a718fa723e00abaa"
 
 [[package]]
 name = "zgx-resvg"
 version = "0.51.1"
-source = "git+https://github.com/zeronsh/zgx?rev=95de34156c896dfe6899dde955f17d87f79887f7#95de34156c896dfe6899dde955f17d87f79887f7"
+source = "git+https://github.com/zeronsh/zgx?rev=09144063fa556483ee681b65a718fa723e00abaa#09144063fa556483ee681b65a718fa723e00abaa"
 dependencies = [
  "filtra",
  "log",
@@ -7191,8 +7199,8 @@ dependencies = [
 
 [[package]]
 name = "zgx-run"
-version = "0.3.0"
-source = "git+https://github.com/zeronsh/zgx?rev=95de34156c896dfe6899dde955f17d87f79887f7#95de34156c896dfe6899dde955f17d87f79887f7"
+version = "0.4.1"
+source = "git+https://github.com/zeronsh/zgx?rev=09144063fa556483ee681b65a718fa723e00abaa#09144063fa556483ee681b65a718fa723e00abaa"
 dependencies = [
  "serde_json",
  "ureq 3.5.0",
@@ -7203,8 +7211,8 @@ dependencies = [
 
 [[package]]
 name = "zgx-script"
-version = "0.3.0"
-source = "git+https://github.com/zeronsh/zgx?rev=95de34156c896dfe6899dde955f17d87f79887f7#95de34156c896dfe6899dde955f17d87f79887f7"
+version = "0.4.1"
+source = "git+https://github.com/zeronsh/zgx?rev=09144063fa556483ee681b65a718fa723e00abaa#09144063fa556483ee681b65a718fa723e00abaa"
 dependencies = [
  "base64 0.22.1",
  "crc32fast",
@@ -7219,6 +7227,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "smallvec",
+ "tempfile",
  "unicase",
  "web-time",
  "windows",
@@ -7234,7 +7243,7 @@ dependencies = [
 [[package]]
 name = "zgx-skrifa"
 version = "0.40.1"
-source = "git+https://github.com/zeronsh/zgx?rev=95de34156c896dfe6899dde955f17d87f79887f7#95de34156c896dfe6899dde955f17d87f79887f7"
+source = "git+https://github.com/zeronsh/zgx?rev=09144063fa556483ee681b65a718fa723e00abaa#09144063fa556483ee681b65a718fa723e00abaa"
 dependencies = [
  "bytemuck",
  "read-fonts",
@@ -7243,7 +7252,7 @@ dependencies = [
 [[package]]
 name = "zgx-swash"
 version = "0.2.13"
-source = "git+https://github.com/zeronsh/zgx?rev=95de34156c896dfe6899dde955f17d87f79887f7#95de34156c896dfe6899dde955f17d87f79887f7"
+source = "git+https://github.com/zeronsh/zgx?rev=09144063fa556483ee681b65a718fa723e00abaa#09144063fa556483ee681b65a718fa723e00abaa"
 dependencies = [
  "yazi",
  "zeno",
@@ -7253,7 +7262,7 @@ dependencies = [
 [[package]]
 name = "zgx-taffy"
 version = "0.9.4"
-source = "git+https://github.com/zeronsh/zgx?rev=95de34156c896dfe6899dde955f17d87f79887f7#95de34156c896dfe6899dde955f17d87f79887f7"
+source = "git+https://github.com/zeronsh/zgx?rev=09144063fa556483ee681b65a718fa723e00abaa#09144063fa556483ee681b65a718fa723e00abaa"
 dependencies = [
  "arrayvec",
  "grid",
@@ -7263,8 +7272,8 @@ dependencies = [
 
 [[package]]
 name = "zgx-terminal"
-version = "0.3.0"
-source = "git+https://github.com/zeronsh/zgx?rev=95de34156c896dfe6899dde955f17d87f79887f7#95de34156c896dfe6899dde955f17d87f79887f7"
+version = "0.4.1"
+source = "git+https://github.com/zeronsh/zgx?rev=09144063fa556483ee681b65a718fa723e00abaa#09144063fa556483ee681b65a718fa723e00abaa"
 dependencies = [
  "base64 0.22.1",
  "flate2",
@@ -7280,8 +7289,8 @@ dependencies = [
 
 [[package]]
 name = "zgx-text"
-version = "0.3.0"
-source = "git+https://github.com/zeronsh/zgx?rev=95de34156c896dfe6899dde955f17d87f79887f7#95de34156c896dfe6899dde955f17d87f79887f7"
+version = "0.4.1"
+source = "git+https://github.com/zeronsh/zgx?rev=09144063fa556483ee681b65a718fa723e00abaa#09144063fa556483ee681b65a718fa723e00abaa"
 dependencies = [
  "fontconfig-parser",
  "memchr",
@@ -7298,7 +7307,7 @@ dependencies = [
 [[package]]
 name = "zgx-usvg"
 version = "0.51.1"
-source = "git+https://github.com/zeronsh/zgx?rev=95de34156c896dfe6899dde955f17d87f79887f7#95de34156c896dfe6899dde955f17d87f79887f7"
+source = "git+https://github.com/zeronsh/zgx?rev=09144063fa556483ee681b65a718fa723e00abaa#09144063fa556483ee681b65a718fa723e00abaa"
 dependencies = [
  "data-url",
  "filtra_types",
@@ -7317,7 +7326,7 @@ dependencies = [
 [[package]]
 name = "zgx-vte"
 version = "0.15.4"
-source = "git+https://github.com/zeronsh/zgx?rev=95de34156c896dfe6899dde955f17d87f79887f7#95de34156c896dfe6899dde955f17d87f79887f7"
+source = "git+https://github.com/zeronsh/zgx?rev=09144063fa556483ee681b65a718fa723e00abaa#09144063fa556483ee681b65a718fa723e00abaa"
 dependencies = [
  "arrayvec",
  "bitflags 2.13.2",
@@ -7329,7 +7338,7 @@ dependencies = [
 [[package]]
 name = "zgx-zune-jpeg"
 version = "0.5.15"
-source = "git+https://github.com/zeronsh/zgx?rev=95de34156c896dfe6899dde955f17d87f79887f7#95de34156c896dfe6899dde955f17d87f79887f7"
+source = "git+https://github.com/zeronsh/zgx?rev=09144063fa556483ee681b65a718fa723e00abaa#09144063fa556483ee681b65a718fa723e00abaa"
 dependencies = [
  "zune-core",
 ]

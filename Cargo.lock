@@ -6519,24 +6519,31 @@ dependencies = [
 
 [[package]]
 name = "transcribe-cpp"
-version = "0.4.2"
+version = "0.6.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6cf6687b4c73890aea4515632afb1586d48998f22f38e02e3cfbcd7d1543cd4a"
+checksum = "ed958c9cb5e615db6d234747d45c02d20dafd7f61a67a89fde9c4cba4523ebba"
 dependencies = [
  "log",
  "thiserror 2.0.20",
  "transcribe-cpp-sys",
+ "transcribe-cpp-types",
 ]
 
 [[package]]
 name = "transcribe-cpp-sys"
-version = "0.4.2"
+version = "0.6.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "32f94fb1e9a3033101bbd500d02993cfc95e315f24417038fd42f1fd80e1059a"
+checksum = "7f20aca77f01e07a7080ee850286b03518e65514b7478348287d2c7a7c69473e"
 dependencies = [
  "cmake",
  "serde_json",
 ]
+
+[[package]]
+name = "transcribe-cpp-types"
+version = "0.6.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7e7f97482b15eaef61f3233de7ddbf6b0fcef437e87df2f714408c4b79112d91"
 
 [[package]]
 name = "transpose"
@@ -8271,7 +8278,7 @@ dependencies = [
 
 [[package]]
 name = "zatex"
-version = "0.3.33"
+version = "0.3.39"
 dependencies = [
  "tiny-skia",
  "ttf-parser",
@@ -8340,7 +8347,7 @@ dependencies = [
 
 [[package]]
 name = "zeron"
-version = "0.3.33"
+version = "0.3.39"
 dependencies = [
  "anyhow",
  "clap",
@@ -8369,7 +8376,7 @@ dependencies = [
 
 [[package]]
 name = "zeron-audio"
-version = "0.3.33"
+version = "0.3.39"
 dependencies = [
  "base64 0.22.1",
  "cpal 0.18.2",
@@ -8381,7 +8388,7 @@ dependencies = [
 
 [[package]]
 name = "zeron-cli"
-version = "0.3.33"
+version = "0.3.39"
 dependencies = [
  "anyhow",
  "clap",
@@ -8397,7 +8404,7 @@ dependencies = [
 
 [[package]]
 name = "zeron-client"
-version = "0.3.33"
+version = "0.3.39"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -8428,7 +8435,7 @@ dependencies = [
 
 [[package]]
 name = "zeron-doc"
-version = "0.3.33"
+version = "0.3.39"
 dependencies = [
  "chrono",
  "loro",
@@ -8443,7 +8450,7 @@ dependencies = [
 
 [[package]]
 name = "zeron-engine"
-version = "0.3.33"
+version = "0.3.39"
 dependencies = [
  "alacritty_terminal",
  "anyhow",
@@ -8505,7 +8512,7 @@ dependencies = [
 
 [[package]]
 name = "zeron-harness"
-version = "0.3.33"
+version = "0.3.39"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -8542,7 +8549,7 @@ dependencies = [
 
 [[package]]
 name = "zeron-launch"
-version = "0.3.33"
+version = "0.3.39"
 dependencies = [
  "libc",
  "tempfile",
@@ -8551,14 +8558,14 @@ dependencies = [
 
 [[package]]
 name = "zeron-markdown"
-version = "0.3.33"
+version = "0.3.39"
 dependencies = [
  "pulldown-cmark",
 ]
 
 [[package]]
 name = "zeron-mcp"
-version = "0.3.33"
+version = "0.3.39"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -8585,7 +8592,7 @@ dependencies = [
 
 [[package]]
 name = "zeron-mobile"
-version = "0.3.33"
+version = "0.3.39"
 dependencies = [
  "async-trait",
  "serde",
@@ -8612,14 +8619,14 @@ dependencies = [
 
 [[package]]
 name = "zeron-mobile-bindgen"
-version = "0.3.33"
+version = "0.3.39"
 dependencies = [
  "uniffi",
 ]
 
 [[package]]
 name = "zeron-notify"
-version = "0.3.33"
+version = "0.3.39"
 dependencies = [
  "objc",
  "sha2",
@@ -8628,19 +8635,20 @@ dependencies = [
 
 [[package]]
 name = "zeron-orb"
-version = "0.3.33"
+version = "0.3.39"
 
 [[package]]
 name = "zeron-plugin-guard"
-version = "0.3.33"
+version = "0.3.39"
 dependencies = [
+ "libc",
  "serde_json",
  "tempfile",
 ]
 
 [[package]]
 name = "zeron-preview"
-version = "0.3.33"
+version = "0.3.39"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -8670,11 +8678,11 @@ dependencies = [
 
 [[package]]
 name = "zeron-preview-label"
-version = "0.3.33"
+version = "0.3.39"
 
 [[package]]
 name = "zeron-proto"
-version = "0.3.33"
+version = "0.3.39"
 dependencies = [
  "chrono",
  "pulldown-cmark",
@@ -8685,7 +8693,7 @@ dependencies = [
 
 [[package]]
 name = "zeron-rpc"
-version = "0.3.33"
+version = "0.3.39"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -8706,7 +8714,7 @@ dependencies = [
 
 [[package]]
 name = "zeron-sync"
-version = "0.3.33"
+version = "0.3.39"
 dependencies = [
  "base64 0.22.1",
  "block2",
@@ -8732,7 +8740,7 @@ dependencies = [
 
 [[package]]
 name = "zeron-syntax"
-version = "0.3.33"
+version = "0.3.39"
 dependencies = [
  "thiserror 2.0.20",
  "tree-sitter",
@@ -8767,14 +8775,14 @@ dependencies = [
 
 [[package]]
 name = "zeron-term"
-version = "0.3.33"
+version = "0.3.39"
 dependencies = [
  "alacritty_terminal",
 ]
 
 [[package]]
 name = "zeron-term-link"
-version = "0.3.33"
+version = "0.3.39"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -8791,7 +8799,7 @@ dependencies = [
 
 [[package]]
 name = "zeron-text"
-version = "0.3.33"
+version = "0.3.39"
 dependencies = [
  "core-foundation 0.10.1",
  "core-graphics",
@@ -8808,7 +8816,7 @@ dependencies = [
 
 [[package]]
 name = "zeron-theme"
-version = "0.3.33"
+version = "0.3.39"
 dependencies = [
  "anyhow",
  "clap",
@@ -8823,7 +8831,7 @@ dependencies = [
 
 [[package]]
 name = "zeron-update"
-version = "0.3.33"
+version = "0.3.39"
 dependencies = [
  "anyhow",
  "futures",
@@ -8840,11 +8848,11 @@ dependencies = [
 
 [[package]]
 name = "zeron-veil"
-version = "0.3.33"
+version = "0.3.39"
 
 [[package]]
 name = "zeron-visual"
-version = "0.3.33"
+version = "0.3.39"
 dependencies = [
  "base64 0.22.1",
  "gltf",
@@ -8856,7 +8864,7 @@ dependencies = [
 
 [[package]]
 name = "zeron-visual-gpu"
-version = "0.3.33"
+version = "0.3.39"
 dependencies = [
  "image",
  "pollster",
@@ -8867,7 +8875,7 @@ dependencies = [
 
 [[package]]
 name = "zeron-voice"
-version = "0.3.33"
+version = "0.3.39"
 dependencies = [
  "anyhow",
  "cpal 0.17.3",
@@ -8885,7 +8893,7 @@ dependencies = [
 
 [[package]]
 name = "zeron-voice-media"
-version = "0.3.33"
+version = "0.3.39"
 dependencies = [
  "async-trait",
  "semver",
@@ -8900,7 +8908,7 @@ dependencies = [
 
 [[package]]
 name = "zeron-voice-session"
-version = "0.3.33"
+version = "0.3.39"
 dependencies = [
  "async-trait",
  "futures",
